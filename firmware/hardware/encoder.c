@@ -9,7 +9,7 @@ static int32_t signed_count(uint32_t raw)
 }
 
 #ifndef ENCODER_HOST_TEST
-/* J_ENC-1..4 的 E2A/E2B/E1A/E1B 依次接地猛星丝印 B02/B03/B18/B06。
+/* J_ENC-1..4 的 E2A/E2B/E1A/E1B 依次接天猛星丝印 PB2/PB3/PB5/PB6。
  * 走 IO 扩展排针时依次接 J3-9/J3-8/J3-11/J3-5。轮趣模块端按信号名接。 */
 const EncoderConfig Encoder_BoardConfig = {
     .e1a = {GPIOB, DL_GPIO_PIN_5, IOMUX_PINCM18},
