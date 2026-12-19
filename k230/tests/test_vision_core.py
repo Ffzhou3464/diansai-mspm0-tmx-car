@@ -40,34 +40,38 @@ def test_beam_calibrator_tilted_projection():
     assert cal.perp_distance_px(120, 120) < 1e-4
 
 
-def test_select_steel_ball_candidate_rejects_glare():
+def test_select_steel_ball_candidate_rejects_glare_and_allows_fan_envelope():
     cal = BeamCalibrator((20, 120), (300, 120), half_len_mm=125.0)
     candidates = [
-        # Bright specular glare strip on beam
-        {"cx": 150, "cy": 120, "area": 120, "w": 12, "h": 10, "mean_luma": 235.0},
-        # Off-beam dark object
-        {"cx": 160, "cy": 60, "area": 140, "w": 12, "h": 12, "mean_luma": 40.0},
-        # True steel ball on beam
-        {"cx": 195, "cy": 122, "area": 150, "w": 14, "h": 13, "mean_luma": 55.0},
+        # Elongated specular glare strip on beam (rejected by aspect/fill ratio)
+        {"cx": 150, "cy": 120, "area": 100, "w": 30, "h": 8, "mean_luma": 240.0},
+        # Off-beam object near center (rejected by narrow center envelope)
+        {"cx": 160, "cy": 60, "area": 140, "w": 12, "h": 12, "mean_luma": 210.0},
+        # Dark tape noise (rejected by bright-ball min_mean_luma)
+        {"cx": 165, "cy": 120, "area": 140, "w": 12, "h": 12, "mean_luma": 40.0},
+        # True bright steel ball near beam end while tilted > 8 deg (perp=38 px allowed by fan)
+        {"cx": 295, "cy": 82, "area": 150, "w": 14, "h": 13, "mean_luma": 225.0},
     ]
     best = select_steel_ball_candidate(candidates, calibrator=cal)
     assert best is not None
-    assert best["cx"] == 195
+    assert best["cx"] == 295
 
 
 def test_ball_tracker_jump_and_lost_hold():
-    tracker = BallTracker(max_jump_mm=30.0, max_hold_frames=2)
+    tracker = BallTracker(max_jump_mm=45.0, max_hold_frames=2)
     pos, valid = tracker.update(10.0)
     assert valid and pos == 10.0
 
-    # Sudden 80 mm jump is rejected and held for frame 1
-    pos, valid = tracker.update(90.0)
+    # 60 mm jump > 45 mm single-frame gate -> rejected and held (lost_count=1)
+    pos, valid = tracker.update(70.0)
     assert valid and pos == 10.0
 
-    # Missing frame 2 still holds
-    pos, valid = tracker.update(None)
-    assert valid and pos == 10.0
+    # After 1 lost frame, gate relaxes to 90 mm -> 70 mm is accepted and re-locks
+    pos, valid = tracker.update(70.0)
+    assert valid and pos == 70.0
 
-    # Missing frame 3 exceeds max_hold_frames=2 -> invalid
+    # Missing frames exceed max_hold_frames=2 -> invalid
+    assert tracker.update(None)[1]
+    assert tracker.update(None)[1]
     pos, valid = tracker.update(None)
     assert not valid and pos == 0.0

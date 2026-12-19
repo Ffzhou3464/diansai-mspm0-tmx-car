@@ -15,6 +15,7 @@ static void test_defaults_and_enable_safety(void)
     assert(bb.config.limit_cdeg == 1000);
     assert(bb.config.axis == 0U);
     assert(bb.config.sign == 1);
+    assert(bb.config.cam_sign == 1);
 
     BallBalanceInput in = {
         .pos_mm = 50.0f,
@@ -103,11 +104,12 @@ static void test_longitudinal_accel_feedforward(void)
     };
     (void)BallBalance_Step(&bb, &in);
 
-    /* Accelerate forward (+100 cm/s in 0.02 s -> +50 m/s^2 raw, filtered 17.5 m/s^2). */
+    /* Accelerate forward (+100 cm/s in 0.02 s -> +50 m/s^2 raw, filtered 17.5 m/s^2).
+     * Ball lags backward (-pos), so beam front tilts DOWN (+theta_ff > 0). */
     in.speed_cms = 100.0f;
     int32_t cmd = BallBalance_Step(&bb, &in);
-    assert(bb.last_theta_ff_deg < -10.0f);
-    assert(cmd == -1000);
+    assert(bb.last_theta_ff_deg > 10.0f);
+    assert(cmd == 1000);
 }
 
 static void test_lateral_centrifugal_feedforward(void)
@@ -121,6 +123,7 @@ static void test_lateral_centrifugal_feedforward(void)
         .limit_cdeg = 1000,
         .axis = 1U,
         .sign = 1,
+        .cam_sign = 1,
     };
     BallBalance_Init(&bb, &cfg);
     BallBalance_SetEnabled(&bb, true);
@@ -135,8 +138,62 @@ static void test_lateral_centrifugal_feedforward(void)
         .dt_s = 0.02f,
     };
     int32_t cmd = BallBalance_Step(&bb, &in);
-    /* -atan2(1.5708, 9.80665) * 57.29578 ~ -9.10 deg -> -910 cdeg */
-    assert(cmd < -850 && cmd > -960);
+    /* +atan2(1.5708, 9.80665) * 57.29578 ~ +9.10 deg -> +910 cdeg */
+    assert(cmd > 850 && cmd < 960);
+}
+
+static void test_camera_and_actuator_polarity_decoupled(void)
+{
+    BallBalance bb;
+    BallBalanceConfig cfg = {
+        .kp = 0.08f,
+        .kd = 0.035f,
+        .k_ff = 0.0f,
+        .k_tilt = 1.0f,
+        .limit_cdeg = 1000,
+        .axis = 0U,
+        .sign = -1,     /* reversed stepper wiring */
+        .cam_sign = -1, /* reversed camera mounting */
+    };
+    BallBalance_Init(&bb, &cfg);
+    BallBalance_SetEnabled(&bb, true);
+
+    /* Camera sees -50 mm with cam_sign=-1 -> physical pos=+50 mm -> theta_pd=-4 deg.
+     * Chassis pitch +5 deg -> theta_tilt=-5 deg. Sum=-9 deg.
+     * Stepper sign=-1 -> cmd=+900 cdeg. */
+    BallBalanceInput in = {
+        .pos_mm = -50.0f,
+        .vis_valid = true,
+        .pitch_deg = 5.0f,
+        .imu_valid = true,
+        .dt_s = 0.02f,
+    };
+    int32_t cmd = BallBalance_Step(&bb, &in);
+    assert(bb.last_theta_pd_deg < -3.9f && bb.last_theta_pd_deg > -4.1f);
+    assert(bb.last_theta_tilt_deg < -4.9f && bb.last_theta_tilt_deg > -5.1f);
+    assert(cmd == 900);
+}
+
+static void test_visual_new_frame_velocity_dt(void)
+{
+    BallBalance bb;
+    BallBalance_Init(&bb, NULL);
+    BallBalance_SetEnabled(&bb, true);
+
+    BallBalanceInput in = {
+        .pos_mm = 0.0f, .vis_valid = true, .vis_is_new_frame = true, .vis_dt_s = 0.05f, .dt_s = 0.02f,
+    };
+    (void)BallBalance_Step(&bb, &in);
+    /* Stale repeat frame must not change velocity estimate. */
+    in.vis_is_new_frame = false;
+    (void)BallBalance_Step(&bb, &in);
+    assert(fabsf(bb.vel_filt_mm_s) < 1e-6f);
+    /* New frame after 0.05 s moves +5 mm -> raw 100 mm/s, filtered 35 mm/s. */
+    in.pos_mm = 5.0f;
+    in.vis_is_new_frame = true;
+    in.vis_dt_s = 0.05f;
+    (void)BallBalance_Step(&bb, &in);
+    assert(fabsf(bb.vel_filt_mm_s - 35.0f) < 1e-3f);
 }
 
 static void test_chassis_tilt_isolation(void)
@@ -173,6 +230,8 @@ int main(void)
     test_longitudinal_accel_feedforward();
     test_lateral_centrifugal_feedforward();
     test_chassis_tilt_isolation();
+    test_camera_and_actuator_polarity_decoupled();
+    test_visual_new_frame_velocity_dt();
     puts("test_ball_balance PASS");
     return 0;
 }

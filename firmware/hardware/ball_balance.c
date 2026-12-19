@@ -15,6 +15,7 @@ static BallBalanceConfig default_config(void)
         .limit_cdeg = BALL_BALANCE_DEFAULT_LIMIT_CDEG,
         .axis = 0U,
         .sign = 1,
+        .cam_sign = 1,
     };
 }
 
@@ -29,6 +30,7 @@ static bool config_valid(const BallBalanceConfig *cfg)
         cfg->limit_cdeg > BALL_BALANCE_MAX_LIMIT_CDEG) return false;
     if (cfg->axis > 1U) return false;
     if (cfg->sign != 1 && cfg->sign != -1) return false;
+    if (cfg->cam_sign != 0 && cfg->cam_sign != 1 && cfg->cam_sign != -1) return false;
     return true;
 }
 
@@ -44,12 +46,14 @@ void BallBalance_Init(BallBalance *bb, const BallBalanceConfig *cfg)
     if (!bb) return;
     memset(bb, 0, sizeof *bb);
     bb->config = config_valid(cfg) ? *cfg : default_config();
+    if (bb->config.cam_sign == 0) bb->config.cam_sign = 1;
 }
 
 bool BallBalance_SetConfig(BallBalance *bb, const BallBalanceConfig *cfg)
 {
     if (!bb || !config_valid(cfg)) return false;
     bb->config = *cfg;
+    if (bb->config.cam_sign == 0) bb->config.cam_sign = 1;
     return true;
 }
 
@@ -117,9 +121,13 @@ int32_t BallBalance_Step(BallBalance *bb, const BallBalanceInput *in)
         a_beam = v_mps * gz_rad_s;
     }
 
+    /* Forward chassis acceleration (+a_beam) throws ball backward (-pos),
+     * so beam front tilts DOWN (+theta_ff) to cancel inertial force. */
     const float theta_ff = bb->config.k_ff *
-                           (-atan2f(a_beam, BALL_BALANCE_GRAVITY_MPS2) * BALL_RAD_TO_DEG);
+                           (atan2f(a_beam, BALL_BALANCE_GRAVITY_MPS2) * BALL_RAD_TO_DEG);
 
+    /* Chassis nose-up pitch (+pitch_deg) requires beam front DOWN (-theta_tilt)
+     * relative to chassis to stay level in world frame. */
     float chassis_tilt_deg = 0.0f;
     if (in->imu_valid) {
         chassis_tilt_deg = (bb->config.axis == 0U) ? in->pitch_deg : in->roll_deg;
@@ -139,16 +147,25 @@ int32_t BallBalance_Step(BallBalance *bb, const BallBalanceInput *in)
             bb->cmd_deg_f = 0.0f;
         }
     } else {
+        const float cam_pol = (bb->config.cam_sign == -1) ? -1.0f : 1.0f;
+        const float pos_eff_mm = cam_pol * in->pos_mm;
+        const bool use_new_frame_dt = (in->vis_dt_s > 0.0f);
         if (bb->prev_vis_valid) {
-            const float raw_vel = (in->pos_mm - bb->prev_pos_mm) / dt_s;
-            bb->vel_filt_mm_s += BALL_BALANCE_VEL_ALPHA * (raw_vel - bb->vel_filt_mm_s);
+            if (!use_new_frame_dt || in->vis_is_new_frame) {
+                const float vel_dt = use_new_frame_dt
+                    ? ((isfinite(in->vis_dt_s) && in->vis_dt_s > 0.001f) ? in->vis_dt_s : dt_s)
+                    : dt_s;
+                const float raw_vel = (pos_eff_mm - bb->prev_pos_mm) / vel_dt;
+                bb->vel_filt_mm_s += BALL_BALANCE_VEL_ALPHA * (raw_vel - bb->vel_filt_mm_s);
+                bb->prev_pos_mm = pos_eff_mm;
+            }
         } else {
             bb->vel_filt_mm_s = 0.0f;
+            bb->prev_pos_mm = pos_eff_mm;
         }
-        bb->prev_pos_mm = in->pos_mm;
         bb->prev_vis_valid = true;
 
-        theta_pd = bb->config.kp * (bb->target_mm - in->pos_mm) -
+        theta_pd = bb->config.kp * (bb->target_mm - pos_eff_mm) -
                    bb->config.kd * bb->vel_filt_mm_s;
         const float limit_deg = (float)bb->config.limit_cdeg * 0.01f;
         const float raw_cmd_deg = (float)bb->config.sign * (theta_pd + theta_ff + theta_tilt);

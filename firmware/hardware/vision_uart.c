@@ -9,6 +9,11 @@
 #define VISION_RX_IOMUX IOMUX_PINCM44
 #define VISION_RX_FUNC IOMUX_PINCM44_PF_UART2_RX
 #define VISION_GPIO_PORT GPIOB
+#define VISION_RX_ERR_MASK (DL_UART_ERROR_OVERRUN | DL_UART_ERROR_BREAK | DL_UART_ERROR_PARITY | DL_UART_ERROR_FRAMING)
+static volatile uint8_t s_vis_ring[VISION_RX_RING_SIZE];
+static volatile unsigned s_vis_head, s_vis_tail;
+static volatile uint32_t s_vis_hw_errors, s_vis_overflows;
+static volatile bool s_vis_fault;
 #endif
 
 void Vision_Init(VisionUart *vis, uint32_t timeout_us)
@@ -68,6 +73,8 @@ void Vision_GetBallState(const VisionUart *vis, uint32_t now_us, VisionBallState
     out_state->last_frame_us = vis->last_frame_us;
     out_state->frame_count = vis->frame_count;
     out_state->checksum_errors = vis->checksum_errors;
+    out_state->rx_hw_errors = vis->rx_hw_errors;
+    out_state->rx_overflows = vis->rx_overflows;
     out_state->fresh = vis->have_frame &&
                        ((uint32_t)(now_us - vis->last_frame_us) <= vis->timeout_us);
     out_state->valid = out_state->fresh && vis->valid;
@@ -100,14 +107,66 @@ void Vision_Mspm0Init(void)
     /* 40 MHz ULPCLK / (16 * (21 + 45/64)) = 115200 bps */
     DL_UART_Main_setBaudRateDivisor(VISION_UART_INST, 21U, 45U);
     DL_UART_Main_enableFIFOs(VISION_UART_INST);
+    DL_UART_Main_setRXFIFOThreshold(VISION_UART_INST, DL_UART_RX_FIFO_LEVEL_ONE_ENTRY);
+    s_vis_head = 0U;
+    s_vis_tail = 0U;
+    s_vis_hw_errors = 0U;
+    s_vis_overflows = 0U;
+    s_vis_fault = false;
+    while (!DL_UART_Main_isRXFIFOEmpty(VISION_UART_INST)) (void)DL_UART_Main_receiveData(VISION_UART_INST);
+    DL_UART_Main_clearInterruptStatus(VISION_UART_INST,
+        DL_UART_MAIN_INTERRUPT_RX | DL_UART_MAIN_INTERRUPT_RX_TIMEOUT_ERROR);
+    DL_UART_Main_enableInterrupt(VISION_UART_INST,
+        DL_UART_MAIN_INTERRUPT_RX | DL_UART_MAIN_INTERRUPT_RX_TIMEOUT_ERROR);
+    NVIC_ClearPendingIRQ(UART2_INT_IRQn);
+    NVIC_EnableIRQ(UART2_INT_IRQn);
     DL_UART_Main_enable(VISION_UART_INST);
+}
+
+void UART2_IRQHandler(void)
+{
+    for (unsigned i = 0U; i < 16U && !DL_UART_Main_isRXFIFOEmpty(VISION_UART_INST); ++i) {
+        uint32_t raw = VISION_UART_INST->RXDATA;
+        if ((raw & VISION_RX_ERR_MASK) != 0U) {
+            ++s_vis_hw_errors;
+            s_vis_fault = true;
+            continue;
+        }
+        unsigned next = (s_vis_head + 1U) % VISION_RX_RING_SIZE;
+        if (next == s_vis_tail) {
+            ++s_vis_overflows;
+            s_vis_fault = true;
+            continue;
+        }
+        s_vis_ring[s_vis_head] = (uint8_t)raw;
+        s_vis_head = next;
+    }
+    DL_UART_Main_clearInterruptStatus(VISION_UART_INST,
+        DL_UART_MAIN_INTERRUPT_RX | DL_UART_MAIN_INTERRUPT_RX_TIMEOUT_ERROR);
+    if (!DL_UART_Main_isRXFIFOEmpty(VISION_UART_INST)) {
+        NVIC_SetPendingIRQ(UART2_INT_IRQn);
+    }
 }
 
 void Vision_Mspm0Poll(VisionUart *vis, uint32_t now_us)
 {
     if (!vis) return;
-    for (unsigned i = 0U; i < 32U && !DL_UART_Main_isRXFIFOEmpty(VISION_UART_INST); ++i) {
-        uint8_t b = DL_UART_Main_receiveData(VISION_UART_INST);
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    bool fault = s_vis_fault;
+    if (fault) {
+        s_vis_tail = s_vis_head;
+        s_vis_fault = false;
+    }
+    vis->rx_hw_errors = s_vis_hw_errors;
+    vis->rx_overflows = s_vis_overflows;
+    __set_PRIMASK(primask);
+    if (fault) {
+        vis->state = 0U;
+    }
+    for (unsigned i = 0U; i < VISION_RX_RING_SIZE && s_vis_tail != s_vis_head; ++i) {
+        uint8_t b = s_vis_ring[s_vis_tail];
+        s_vis_tail = (s_vis_tail + 1U) % VISION_RX_RING_SIZE;
         (void)Vision_FeedByte(vis, b, now_us);
     }
 }

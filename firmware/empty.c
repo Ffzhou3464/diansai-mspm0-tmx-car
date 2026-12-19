@@ -93,13 +93,8 @@ static void motion_telemetry_service(uint32_t now, char *line, uint16_t capacity
             }
         }
         const bool odom_reset = odometry.revision != reported_odom_revision;
-        const bool odom_nonzero = fabsf(odometry.dist_mm) > 0.01f ||
-                                  fabsf(odometry.x_mm) > 0.01f ||
-                                  fabsf(odometry.y_mm) > 0.01f ||
-                                  fabsf(odometry.yaw_deg) > 0.01f;
-        const uint32_t odom_period_us = Motion_IsRunning() ? 100000U : 500000U;
-        const bool odom_periodic = (Motion_IsRunning() || odom_nonzero) &&
-                                   (uint32_t)(now - last_odom_us) >= odom_period_us;
+        const uint32_t odom_period_us = Motion_IsRunning() ? 100000U : 200000U;
+        const bool odom_periodic = (uint32_t)(now - last_odom_us) >= odom_period_us;
         if ((odom_reset || odom_periodic) && tx.low_count < IMU_TX_LOW_SLOTS) {
             const int n = snprintf(line, capacity, "MODOM,1,%lu,%ld,%ld,%ld,%ld,%ld,%ld,%u\n",
                 (unsigned long)odometry.time_us,
@@ -516,7 +511,9 @@ int main(void)
     uint32_t sequence = 0, gray_sequence = 0;
     uint32_t last_imu = 0, last_gray_scan = 0, last_gray_report = 0;
     uint32_t last_ui_tick = 0, last_oled_render = 0;
-    uint32_t last_stats = 0;
+    uint32_t last_stats = 0, last_motor_stats = 0, last_mbal = 0;
+    uint32_t prev_vis_frames = 0U, prev_vis_us = 0U;
+    bool have_vis_prev = false;
     uint8_t reported_gray_bits = 0U;
     bool have_gray_report = false;
     bool run_timer_active = false;
@@ -589,9 +586,24 @@ int main(void)
             if (ball_balance.enabled) {
                 VisionBallState vis_ball;
                 Vision_GetBallState(&vision_uart, now, &vis_ball);
+                bool vis_new = vis_ball.valid && (!have_vis_prev || vis_ball.frame_count != prev_vis_frames);
+                float vis_dt_s = 0.02f;
+                if (vis_new && have_vis_prev) {
+                    uint32_t du = (uint32_t)(vis_ball.last_frame_us - prev_vis_us);
+                    if (du >= 1000U && du <= 200000U) vis_dt_s = (float)du * 1e-6f;
+                }
+                if (vis_new) {
+                    prev_vis_frames = vis_ball.frame_count;
+                    prev_vis_us = vis_ball.last_frame_us;
+                    have_vis_prev = true;
+                } else if (!vis_ball.valid) {
+                    have_vis_prev = false;
+                }
                 const BallBalanceInput bb_in = {
                     .pos_mm = (float)vis_ball.ball_pos_01mm * 0.1f,
                     .vis_valid = vis_ball.valid,
+                    .vis_is_new_frame = vis_new,
+                    .vis_dt_s = vis_dt_s,
                     .speed_cms = Motion_GetLinearSpeedCms(),
                     .gyro_z_dps = imu.gyro_dps[2],
                     .pitch_deg = imu.pitch_deg,
@@ -601,11 +613,31 @@ int main(void)
                 };
                 int32_t cmd_cdeg = BallBalance_Step(&ball_balance, &bb_in);
                 (void)ZdtX42s_FastPosMoveCdeg(&stepper_x42s, cmd_cdeg);
+            } else {
+                have_vis_prev = false;
+            }
+        }
+        if ((uint32_t)(now - last_mbal) >= 50000U && tx.low_count < IMU_TX_LOW_SLOTS) {
+            VisionBallState vis_ball;
+            Vision_GetBallState(&vision_uart, now, &vis_ball);
+            long target_01mm = scaled_motion(ball_balance.target_mm, 10.0f);
+            length = snprintf(line, sizeof line, "MBAL,1,%d,%ld,%u,%ld,%u,%lu\n",
+                              (int)vis_ball.ball_pos_01mm, target_01mm,
+                              vis_ball.valid ? 1U : 0U, (long)ball_balance.cmd_cdeg,
+                              ball_balance.enabled ? 1U : 0U,
+                              (unsigned long)vis_ball.frame_count);
+            if (send_formatted(false, line, sizeof line, length) == 0) {
+                last_mbal = now;
             }
         }
         {
             MotionTaskInfo m_task;
-            bool is_running = Motion_ReadTask(&m_task) && m_task.state == MOTION_STATE_RUNNING;
+            MotionSeqInfo m_seq;
+            bool task_ok = Motion_ReadTask(&m_task);
+            bool seq_ok = Motion_ReadSeq(&m_seq);
+            bool seq_running = seq_ok && m_seq.state == MOTION_SEQ_RUNNING;
+            bool task_running = task_ok && m_task.state == MOTION_STATE_RUNNING;
+            bool is_running = task_running || seq_running;
             if (is_running) {
                 if (!run_timer_active) {
                     run_timer_active = true;
@@ -620,8 +652,13 @@ int main(void)
                 last_oled_render += ((uint32_t)(now - last_oled_render) / 100000U) * 100000U;
                 OledH26Status h26 = {0};
                 h26.elapsed_ms = run_elapsed_ms;
-                h26.task_id = (uint8_t)m_task.mode;
-                h26.state = (uint8_t)m_task.state;
+                if (seq_running) {
+                    h26.task_id = 4U; /* SEQ */
+                    h26.state = 1U;
+                } else if (task_ok) {
+                    h26.task_id = (uint8_t)m_task.mode;
+                    h26.state = (uint8_t)m_task.state;
+                }
                 Oled_RenderH26Status(&oled, &h26);
             }
         }
@@ -646,7 +683,7 @@ int main(void)
         Motion_SetGrayInput(latest_gray_bits, latest_gray_us, latest_gray_valid);
         if (latest_gray_valid &&
             (!have_gray_report || latest_gray_bits != reported_gray_bits ||
-             (uint32_t)(now - last_gray_report) >= 200000U)) {
+             (uint32_t)(now - last_gray_report) >= 100000U)) {
             if (tx.low_count < IMU_TX_LOW_SLOTS) {
                 char bits[9];
                 for (unsigned i = 0; i < 8U; ++i)
@@ -718,6 +755,15 @@ int main(void)
                         reported_low = l;
                     }
                 }
+            }
+        }
+        if (motor_ready && (uint32_t)(now - last_motor_stats) >= 1000000U &&
+            tx.low_count < IMU_TX_LOW_SLOTS) {
+            length = snprintf(line, sizeof line, "MPIDSTAT,1,%lu,%lu,%lu,%lu\n", (unsigned long)now,
+                              (unsigned long)motor_sequence, (unsigned long)motor_frames_queued,
+                              (unsigned long)(uint32_t)(motor_sequence - motor_frames_queued));
+            if (send_formatted(false, line, sizeof line, length) == 0) {
+                last_motor_stats = now;
             }
         }
     }

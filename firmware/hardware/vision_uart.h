@@ -8,6 +8,7 @@
 #define VISION_FRAME_HEAD1 0x55U
 #define VISION_FRAME_LEN 8U
 #define VISION_DEFAULT_TIMEOUT_US 200000U
+#define VISION_RX_RING_SIZE 64U
 
 typedef struct {
     int16_t ball_pos_01mm;
@@ -16,6 +17,8 @@ typedef struct {
     uint32_t last_frame_us;
     uint32_t frame_count;
     uint32_t checksum_errors;
+    uint32_t rx_hw_errors;
+    uint32_t rx_overflows;
 } VisionBallState;
 
 typedef struct {
@@ -28,6 +31,8 @@ typedef struct {
     uint32_t last_frame_us;
     uint32_t frame_count;
     uint32_t checksum_errors;
+    uint32_t rx_hw_errors;
+    uint32_t rx_overflows;
 } VisionUart;
 
 void Vision_Init(VisionUart *vis, uint32_t timeout_us);

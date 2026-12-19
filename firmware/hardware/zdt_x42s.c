@@ -8,7 +8,11 @@
 static bool send_frame(ZdtX42s *dev, const uint8_t *frame, size_t len)
 {
     if (!dev || !dev->port.uart_write || !frame || len == 0U) return false;
+    if (dev->has_sent_frame && dev->port.delay_us) {
+        dev->port.delay_us(dev->port.ctx, ZDT_X42S_MIN_FRAME_GAP_US);
+    }
     if (dev->port.uart_write(dev->port.ctx, frame, len)) {
+        dev->has_sent_frame = true;
         ++dev->tx_ok;
         return true;
     }
@@ -134,6 +138,12 @@ bool ZdtX42s_FastPosMoveCdeg(ZdtX42s *dev, int32_t angle_cdeg)
 }
 
 #ifndef ZDT_X42S_HOST_TEST
+static void mspm0_delay_us(void *ctx, uint32_t us)
+{
+    (void)ctx;
+    delay_cycles(us * (CPUCLK_FREQ / 1000000U));
+}
+
 static bool mspm0_uart3_write(void *ctx, const uint8_t *data, size_t len)
 {
     (void)ctx;
@@ -174,6 +184,6 @@ ZdtX42sPort ZdtX42s_Mspm0Port(void)
     DL_UART_Main_setBaudRateDivisor(UART3, 43U, 26U);
     DL_UART_Main_enableFIFOs(UART3);
     DL_UART_Main_enable(UART3);
-    return (ZdtX42sPort){.uart_write = mspm0_uart3_write, .ctx = NULL};
+    return (ZdtX42sPort){.uart_write = mspm0_uart3_write, .delay_us = mspm0_delay_us, .ctx = NULL};
 }
 #endif

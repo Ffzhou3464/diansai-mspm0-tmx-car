@@ -630,6 +630,8 @@ static void command(MotorTestProtocol *p, uint32_t now_us, bool imu_busy, bool r
         Motion_Abort(MOTION_REASON_STOPPED);
         Motor_SpeedStop();
         (void)Motor_SpeedSetTargets(0.0f, 0.0f);
+        if (p->ball) BallBalance_SetEnabled(p->ball, false);
+        if (p->stepper) (void)ZdtX42s_EmergencyStop(p->stepper);
     }
     if (!reply_slot) return;
     if (id == p->last_id && strcmp(p->input, p->last_command) == 0) {

@@ -9,10 +9,12 @@
 #define ZDT_X42S_CHECKSUM 0x6BU
 #define ZDT_X42S_DEFAULT_PPR 3200U
 #define ZDT_X42S_DEFAULT_BAUD 115200U /* ZDT X42S factory default 115200 bps */
-#define ZDT_X42S_DEFAULT_LIMIT_CDEG 2500 /* +-25.00 deg */
+#define ZDT_X42S_DEFAULT_LIMIT_CDEG 1000 /* +-10.00 deg */
+#define ZDT_X42S_MIN_FRAME_GAP_US 2000U /* >= 2 ms inter-frame gap */
 
 typedef struct {
     bool (*uart_write)(void *ctx, const uint8_t *data, size_t len);
+    void (*delay_us)(void *ctx, uint32_t us);
     void *ctx;
 } ZdtX42sPort;
 
@@ -33,6 +35,7 @@ typedef struct {
     int32_t last_pulses;
     uint32_t tx_ok;
     uint32_t tx_err;
+    bool has_sent_frame;
 } ZdtX42s;
 
 void ZdtX42s_Init(ZdtX42s *dev, const ZdtX42sPort *port, const ZdtX42sConfig *config);

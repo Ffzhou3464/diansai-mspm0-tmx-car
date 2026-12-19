@@ -7,8 +7,8 @@
 | 功能模块 | 外设实例 | 引脚分配 | 电气/协议参数 | 备注 |
 | :--- | :--- | :--- | :--- | :--- |
 | 无线串口 | `UART1` | `PA8` (TX) / `PA9` (RX) | 460800 bps, 8N1 | 遥测与无线调试 |
-| 视觉模块 | `UART2` | `PB17` (TX) / `PB18` (RX) | 115200 bps, 8N1 | 对接 K230（避让板载 CH340E `PA10`/`PA11`） |
-| 张大头 ZDT_X42S（TTL 串口版） | `UART3` | `PA26` (TX -> R/A/H) / `PA25` (RX -> T/B/L) | 512000 bps, Emm 5.0 快速位置模式 | 12V 电池母线独立供电 |
+| 视觉模块 | `UART2` | `PB17` (TX) / `PB18` (RX) | 115200 bps, 8N1 | 对接正点原子 K230 UART1（`IO40 TX / IO41 RX`，避让板载 CH340E `PA10`/`PA11`） |
+| 张大头 ZDT_X42S（TTL 串口版） | `UART3` | `PA26` (TX -> R/A/H) / `PA25` (RX -> T/B/L) | 115200 bps, Emm 5.0 快速位置模式 | 12V 电池母线独立供电，默认 `±10°` 软限位 |
 | 0.96 寸 OLED | `I2C0` | `PA0` (SDA) / `PA1` (SCL) | 5V 耐压开漏, 400 kHz, 10 Hz 分页刷新 | 非阻塞分页刷新 |
 
 ## 2. 传感器接口
@@ -56,8 +56,8 @@
 | `firmware/hardware/oled_ssd1306.h/.c` | `I2C0` 400 kHz、8×128 显存、10 Hz 分页 32 字节分片非阻塞刷新（单次 `< 0.8 ms`）、NACK/超时自动跳过 | 宿主编译与状态机验证 |
 | `firmware/hardware/board_keys.h/.c` | `GPIOB` 6 颗预留独立按键 + `PB21` 备用键，单次读口 + 20 ms 消抖 + 短/长按队列 | `board-keys` |
 | `firmware/hardware/board_indicator.h/.c` | `PA24` 蜂鸣器 + `PB22` LED，非阻塞毫秒级节拍状态机 | `board-indicator` |
-| `firmware/hardware/zdt_x42s.h/.c` | `UART3` 512000 bps，使能/回零/保存零点/急停/Emm 5.0 快速位置模式、`±25°` 软限位 | `zdt-x42s` |
-| `firmware/hardware/vision_uart.h/.c` | `UART2`（`PB17`/`PB18`）`0xAA 0x55` 8 字节紧凑帧解析与超时失效 | `vision-uart` |
+| `firmware/hardware/zdt_x42s.h/.c` | `UART3` 115200 bps，使能/回零/保存零点/急停/Emm 5.0 快速位置模式、默认 `±10°` 软限位、帧间 `>=2 ms` 间隔 | `zdt-x42s` |
+| `firmware/hardware/vision_uart.h/.c` | `UART2`（`PB17`/`PB18`）RX 中断 64 B 环形缓冲、`0xAA 0x55` 8 字节紧凑帧解析与超时失效 | `vision-uart` |
 
 ## 7. 拓展板对外接口线序总表
 
@@ -68,7 +68,7 @@
 | `H3` | 无线串口 (`UART1`) | `3V3/5V`, `GND`, `PA8`(TX -> RXD), `PA9`(RX <- TXD) |
 | `H4` | 0.96 寸 OLED (`I2C0`) | `3V3/5V`, `GND`, `PA1`(SCL), `PA0`(SDA) |
 | `H5` | 张大头 ZDT_X42S 信号 (`UART3`) | `GND`, `PA26`(TX -> R/A/H), `PA25`(RX <- T/B/L)（TTL 串口版） |
-| `H6` | K230 视觉串口 (`UART2`) | `GND`, `PB17`(TX -> K230 RX/GPIO12), `PB18`(RX <- K230 TX/GPIO11)（串 330~1000 Ω 电阻） |
+| `H6` | K230 视觉串口 (`UART2`) | `GND`, `PB17`(TX -> K230 RX/IO41), `PB18`(RX <- K230 TX/IO40)（串 330~1000 Ω 电阻） |
 | `J_CTRL` | 双路直流电机控制 | `PB19`(PWMB), `PB23`(BIN2), `PA23`(BIN1), `PA27`(STBY), `PB20`(AIN1), `PB24`(AIN2), `PA22`(PWMA) |
 | `J_ENC` | 双路正交编码器 | `PB2`(E2A), `PB3`(E2B), `PB5`(E1A), `PB6`(E1B) |
 | `J_STEP_PWR` | 12V 步进动力输入 | `12V+`(VBAT 星型直连), `GND`（并接 470~1000 uF / 25V 电解电容） |
@@ -78,5 +78,5 @@
 ## 8. 供电与接线安全说明
 
 1. **电源星型分流**：同一块 3S 12V 锂电池经总开关后星型分流——粗线直连底盘电机驱动与 ZDT_X42S（`J_STEP_PWR` 旁并接 `470~1000 uF / 25V` 电容抑制反电动势跌落）；另一路进足额 **5V / 3A~5A** 同步降压模块，同时供电给 K230（兼容一机双用推流）、天猛星核心板及八路灰度。
-2. **K230 串口电平与端口**：K230 严禁接入 5V 串口电平；天猛星与 K230 的 TX/RX 建议串联 `330~1000 Ω` 限流电阻防倒灌。K230 端需避开系统占用的 `UART0`，使用 `UART2`（`GPIO11` TX / `GPIO12` RX）。
-3. **ZDT_X42S 调试规范**：选用 **TTL 串口版**，严禁带电插拔信号线或动力线；先空载上电调参（`Ma_Limit` 设为 `1000~1500 mA`，串口波特率设为 `512000`）并验证回零/限位方向后再安装摆杆。
+2. **K230 串口电平与端口**：K230 严禁接入 5V 串口电平；天猛星与 K230 的 TX/RX 建议串联 `330~1000 Ω` 限流电阻防倒灌。正点原子 K230 端使用 `UART1`（`IO40` TX / `IO41` RX，115200 bps）。
+3. **ZDT_X42S 调试规范**：选用 **TTL 串口版**，严禁带电插拔信号线或动力线；先空载上电调参（`Ma_Limit` 设为 `1000~1500 mA`，串口波特率设为 `115200`，默认 `±10°` 软限位）并验证回零/限位方向后再安装摆杆。

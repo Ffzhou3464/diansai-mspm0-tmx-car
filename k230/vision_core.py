@@ -69,14 +69,16 @@ def select_steel_ball_candidate(
     candidates,
     calibrator=None,
     max_perp_px=18.0,
+    perp_slope_px_per_mm=0.35,
     min_area=20,
     max_area=2500,
-    max_aspect_ratio=1.8,
-    min_fill_ratio=0.35,
-    max_mean_luma=190.0,
+    max_aspect_ratio=1.6,
+    min_fill_ratio=0.45,
+    min_mean_luma=80.0,
+    max_mean_luma=255.0,
     prev_pos_mm=None,
 ):
-    """Select the best steel ball candidate while rejecting glare and background noise."""
+    """Select the best bright steel ball on matte black tape using roundness and fan envelope."""
     best = None
     best_score = -1e9
     for c in candidates:
@@ -94,19 +96,22 @@ def select_steel_ball_candidate(
         if fill_ratio < min_fill_ratio:
             continue
         mean_luma = c.get("mean_luma", None)
-        if mean_luma is not None and float(mean_luma) > max_mean_luma:
-            continue
+        if mean_luma is not None:
+            luma = float(mean_luma)
+            if luma < min_mean_luma or luma > max_mean_luma:
+                continue
         perp = 0.0
         pos_mm = 0.0
         if calibrator is not None:
             perp = calibrator.perp_distance_px(cx, cy)
-            if perp > max_perp_px:
-                continue
             pos_mm = calibrator.project_mm(cx, cy)
+            allowed_perp = max_perp_px + abs(pos_mm) * perp_slope_px_per_mm
+            if perp > allowed_perp:
+                continue
 
-        score = fill_ratio * 100.0 - perp * 2.0 - (aspect - 1.0) * 30.0
+        score = fill_ratio * 120.0 - perp * 1.5 - (aspect - 1.0) * 40.0
         if mean_luma is not None:
-            score -= float(mean_luma) * 0.15
+            score += float(mean_luma) * 0.10
         if prev_pos_mm is not None and calibrator is not None:
             score -= abs(pos_mm - prev_pos_mm) * 0.5
         if score > best_score:
@@ -121,7 +126,7 @@ def select_steel_ball_candidate(
 class BallTracker:
     """Temporal jump rejection and short hold-over for lost ball frames."""
 
-    def __init__(self, max_jump_mm=30.0, max_hold_frames=2):
+    def __init__(self, max_jump_mm=45.0, max_hold_frames=2):
         self.max_jump_mm = float(max_jump_mm)
         self.max_hold_frames = int(max_hold_frames)
         self.last_valid_mm = 0.0
@@ -131,7 +136,8 @@ class BallTracker:
     def update(self, measured_mm):
         if measured_mm is not None:
             m = float(measured_mm)
-            if self.has_lock and abs(m - self.last_valid_mm) > self.max_jump_mm:
+            jump_limit = self.max_jump_mm * (1 + self.lost_count)
+            if self.has_lock and abs(m - self.last_valid_mm) > jump_limit:
                 return self._handle_miss()
             self.last_valid_mm = m
             self.has_lock = True

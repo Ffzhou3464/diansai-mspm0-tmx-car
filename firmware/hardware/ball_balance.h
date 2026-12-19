@@ -24,12 +24,15 @@ typedef struct {
     float k_tilt;       /* chassis tilt isolation gain */
     int32_t limit_cdeg; /* 100..2500 cdeg */
     uint8_t axis;       /* 0=longitudinal, 1=lateral */
-    int8_t sign;        /* +1 or -1 */
+    int8_t sign;        /* actuator polarity: +1 or -1 */
+    int8_t cam_sign;    /* camera axis polarity: +1 or -1 (0 defaults to +1) */
 } BallBalanceConfig;
 
 typedef struct {
     float pos_mm;
     bool vis_valid;
+    bool vis_is_new_frame;
+    float vis_dt_s;
     float speed_cms;
     float gyro_z_dps;
     float pitch_deg;

@@ -7,6 +7,20 @@
 #include <stdio.h>
 #include <string.h>
 
+static unsigned stepper_tx_count;
+static uint8_t stepper_last_tx[16];
+static size_t stepper_last_len;
+static bool mock_stepper_write(void *ctx, const uint8_t *data, size_t len)
+{
+    (void)ctx;
+    ++stepper_tx_count;
+    if (len <= sizeof stepper_last_tx) {
+        memcpy(stepper_last_tx, data, len);
+        stepper_last_len = len;
+    }
+    return true;
+}
+
 static unsigned sent_lines;
 static unsigned probe_start_count;
 static unsigned turn_probe_start_count;
@@ -497,12 +511,13 @@ int main(void)
     receive_line(&protocol, "MCTL,1,1,BALLZERO\n", 80000U, false);
     assert(strstr(last_reply, "MCTL,1,1,BALLZERO,ERR,5") == last_reply);
 
-    /* Bind ball & stepper context and verify BALLZERO/BALLHOME/BALLEN/BALLSET/BALLPID/BALLANG. */
+    /* Bind ball & stepper context with mock uart_write and verify BALL* + STOP interlock. */
     BallBalance ball;
     ZdtX42s stepper;
+    stepper_tx_count = 0U;
+    stepper_last_len = 0U;
     BallBalance_Init(&ball, NULL);
-    ZdtX42s_Init(&stepper, &(ZdtX42sPort){.uart_write = NULL, .ctx = NULL}, NULL);
-    /* Provide a dummy uart_write via inline stub? Use capture_line-style: */
+    ZdtX42s_Init(&stepper, &(ZdtX42sPort){.uart_write = mock_stepper_write, .ctx = NULL}, NULL);
     MotorTest_SetBallContext(&protocol, &ball, &stepper);
     receive_line(&protocol, "MCTL,1,2,BALLSET,450\n", 81000U, false);
     assert(strstr(last_reply, "MCTL,1,2,BALLSET,OK,") == last_reply);
@@ -514,6 +529,18 @@ int main(void)
     assert(ball.config.limit_cdeg == 1200 && ball.config.axis == 1U && ball.config.sign == -1);
     receive_line(&protocol, "MCTL,1,5,BALLPID,120,45,1000,1000,3000,0,1\n", 84000U, false);
     assert(strstr(last_reply, "MCTL,1,5,BALLPID,ERR,6") == last_reply);
+    receive_line(&protocol, "MCTL,1,6,BALLEN,1\n", 85000U, false);
+    assert(ball.enabled && stepper_tx_count >= 3U);
+    /* Global STOP must disable ball_balance and emit stepper emergency stop (0xFE 0x98). */
+    receive_line(&protocol, "MCTL,1,7,STOP\n", 86000U, false);
+    assert(!ball.enabled);
+    assert(stepper_last_len == 5U && stepper_last_tx[1] == 0xFEU && stepper_last_tx[2] == 0x98U);
+    receive_line(&protocol, "MCTL,1,8,BALLANG,500\n", 87000U, false);
+    assert(strstr(last_reply, "MCTL,1,8,BALLANG,OK,") == last_reply);
+    receive_line(&protocol, "MCTL,1,9,BALLHOME\n", 88000U, false);
+    assert(strstr(last_reply, "MCTL,1,9,BALLHOME,OK,") == last_reply);
+    receive_line(&protocol, "MCTL,1,10,BALLZERO\n", 89000U, false);
+    assert(strstr(last_reply, "MCTL,1,10,BALLZERO,OK,") == last_reply);
 
     puts("motor protocol tests passed: empty lines, TRACK range/readiness, motion and sequence commands, probe actions, GETFF/SETFF, polarity persistence, running guards and STOP");
     return 0;

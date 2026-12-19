@@ -163,12 +163,22 @@ void Oled_RenderH26Status(OledState *oled, const OledH26Status *status)
 {
     if (!oled || !status) return;
     static const char *const k_state_names[] = {"IDLE", "RUN", "DONE", "FAIL", "ABRT"};
+    static const char *const k_mode_names[] = {"IDLE", "MOVE", "TURN", "TRK", "SEQ"};
+    const char *label = (status->task_id < (sizeof k_mode_names / sizeof k_mode_names[0]))
+        ? k_mode_names[status->task_id]
+        : "IDLE";
     const char *state_str = (status->state < (sizeof k_state_names / sizeof k_state_names[0]))
         ? k_state_names[status->state]
         : "IDLE";
     char line0[22];
     char line3[22];
-    snprintf(line0, sizeof line0, "T%u %s", (unsigned)status->task_id, state_str);
+    if (status->state == 1U) {
+        snprintf(line0, sizeof line0, "%s RUN", label);
+    } else if (status->task_id == 0U && status->state == 0U) {
+        snprintf(line0, sizeof line0, "IDLE");
+    } else {
+        snprintf(line0, sizeof line0, "%s %s", label, state_str);
+    }
     snprintf(line3, sizeof line3, "TIME: %lu.%01lu s",
              (unsigned long)(status->elapsed_ms / 1000U),
              (unsigned long)((status->elapsed_ms % 1000U) / 100U));
@@ -177,10 +187,17 @@ void Oled_RenderH26Status(OledState *oled, const OledH26Status *status)
         strcmp(oled->last_line3, line3) == 0) {
         return;
     }
+    const bool first = !oled->has_rendered;
     memcpy(oled->last_line0, line0, sizeof line0);
     memcpy(oled->last_line3, line3, sizeof line3);
     oled->has_rendered = true;
-    Oled_Clear(oled);
+    if (first) {
+        Oled_Clear(oled);
+    } else {
+        memset(oled->fb[0], 0, OLED_WIDTH);
+        memset(oled->fb[3], 0, OLED_WIDTH);
+        oled->page_dirty |= (uint8_t)((1U << 0) | (1U << 3));
+    }
     Oled_DrawText(oled, 0U, 0U, line0);
     Oled_DrawText(oled, 0U, 3U, line3);
 }

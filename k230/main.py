@@ -1,6 +1,9 @@
 """正点原子 K230 CanMV 25cm 摆杆钢球检测主程序。"""
 
+import sys
 import time
+if "/sdcard" not in sys.path:
+    sys.path.insert(0, "/sdcard")
 from media.sensor import Sensor
 from media.display import Display
 from media.media import MediaManager
@@ -15,7 +18,7 @@ P_CENTER = (160, 120)
 P_RIGHT = (300, 120)
 DEBUG_DISPLAY = False
 
-GRAY_THRESHOLDS = [(0, 95)]  # 钢球暗环/主体灰度阈值，配合哑光黑胶带抑制反光
+GRAY_THRESHOLDS = [(130, 255)]  # 亮钢球灰度阈值，配合哑光黑胶带底抑制背景干扰
 YOLO_KMODEL_PATH = "/sdcard/steel_ball.kmodel"
 
 
@@ -69,24 +72,27 @@ def main():
     sensor.run()
 
     calibrator = BeamCalibrator(P_LEFT, P_RIGHT, center_pt=P_CENTER, half_len_mm=BEAM_HALF_LEN_MM)
-    tracker = BallTracker(max_jump_mm=30.0, max_hold_frames=2)
+    tracker = BallTracker(max_jump_mm=45.0, max_hold_frames=2)
     seq = 0
 
     try:
         while True:
-            img = sensor.snapshot()
-            prev_mm = tracker.last_valid_mm if tracker.has_lock else None
-            if DETECTOR_MODE == "yolo":
-                meas_mm = detect_ball_yolo(img, calibrator, prev_mm)
-            else:
-                meas_mm = detect_ball_gray(img, calibrator, prev_mm)
-            pos_mm, valid = tracker.update(meas_mm)
-            frame = pack_ball_frame(pos_mm * 10.0, valid, seq=seq)
-            uart.write(frame)
-            seq = (seq + 1) & 0xFF
-            if DEBUG_DISPLAY:
-                Display.show_image(img)
-            time.sleep_ms(15)
+            try:
+                img = sensor.snapshot()
+                prev_mm = tracker.last_valid_mm if tracker.has_lock else None
+                if DETECTOR_MODE == "yolo":
+                    meas_mm = detect_ball_yolo(img, calibrator, prev_mm)
+                else:
+                    meas_mm = detect_ball_gray(img, calibrator, prev_mm)
+                pos_mm, valid = tracker.update(meas_mm)
+                frame = pack_ball_frame(pos_mm * 10.0, valid, seq=seq)
+                uart.write(frame)
+                seq = (seq + 1) & 0xFF
+                if DEBUG_DISPLAY:
+                    Display.show_image(img)
+            except Exception as exc:
+                print("vision loop err:", exc)
+                time.sleep_ms(20)
     finally:
         sensor.stop()
         Display.deinit()
