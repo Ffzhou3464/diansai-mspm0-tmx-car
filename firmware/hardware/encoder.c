@@ -12,7 +12,7 @@ static int32_t signed_count(uint32_t raw)
 /* J_ENC-1..4 的 E2A/E2B/E1A/E1B 依次接地猛星丝印 B02/B03/B18/B06。
  * 走 IO 扩展排针时依次接 J3-9/J3-8/J3-11/J3-5。轮趣模块端按信号名接。 */
 const EncoderConfig Encoder_BoardConfig = {
-    .e1a = {GPIOB, DL_GPIO_PIN_18, IOMUX_PINCM44},
+    .e1a = {GPIOB, DL_GPIO_PIN_5, IOMUX_PINCM18},
     .e1b = {GPIOB, DL_GPIO_PIN_6, IOMUX_PINCM23},
     .e2a = {GPIOB, DL_GPIO_PIN_2, IOMUX_PINCM15},
     .e2b = {GPIOB, DL_GPIO_PIN_3, IOMUX_PINCM16},

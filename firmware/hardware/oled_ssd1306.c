@@ -192,35 +192,52 @@ void Oled_Poll(OledState *oled, uint32_t now_us)
         if ((uint32_t)(now_us - oled->last_retry_us) < OLED_RETRY_US) return;
         oled->last_retry_us = now_us;
         oled->present = send_init_sequence(oled);
-        if (oled->present) oled->page_dirty = 0xFFU;
+        if (oled->present) {
+            oled->page_dirty = 0xFFU;
+            oled->current_chunk = 0U;
+        }
         return;
     }
-    if ((uint32_t)(now_us - oled->last_page_us) < OLED_PAGE_PERIOD_US) return;
+    if ((uint32_t)(now_us - oled->last_page_us) < OLED_CHUNK_PERIOD_US) return;
     oled->last_page_us = now_us;
 
     uint8_t page = oled->current_page;
-    oled->current_page = (uint8_t)((oled->current_page + 1U) % OLED_PAGES);
-    if ((oled->page_dirty & (uint8_t)(1U << page)) == 0U) return;
-
-    if (!write_cmd(oled, (uint8_t)(0xB0U | page)) ||
-        !write_cmd(oled, 0x00U) ||
-        !write_cmd(oled, 0x10U)) {
-        oled->present = false;
-        oled->last_retry_us = now_us;
-        ++oled->error_count;
+    if ((oled->page_dirty & (uint8_t)(1U << page)) == 0U) {
+        oled->current_chunk = 0U;
+        oled->current_page = (uint8_t)((oled->current_page + 1U) % OLED_PAGES);
         return;
     }
 
-    uint8_t pkt[1U + OLED_WIDTH];
+    uint8_t chunk = oled->current_chunk;
+    if (chunk == 0U) {
+        if (!write_cmd(oled, (uint8_t)(0xB0U | page)) ||
+            !write_cmd(oled, 0x00U) ||
+            !write_cmd(oled, 0x10U)) {
+            oled->present = false;
+            oled->current_chunk = 0U;
+            oled->last_retry_us = now_us;
+            ++oled->error_count;
+            return;
+        }
+    }
+
+    uint8_t pkt[1U + OLED_CHUNK_BYTES];
     pkt[0] = 0x40U;
-    memcpy(&pkt[1], oled->fb[page], OLED_WIDTH);
+    memcpy(&pkt[1], &oled->fb[page][chunk * OLED_CHUNK_BYTES], OLED_CHUNK_BYTES);
     if (!oled->port.i2c_write(oled->port.ctx, OLED_ADDR_7BIT, pkt, sizeof pkt)) {
         oled->present = false;
+        oled->current_chunk = 0U;
         oled->last_retry_us = now_us;
         ++oled->error_count;
         return;
     }
-    oled->page_dirty &= (uint8_t)~(1U << page);
+
+    ++oled->current_chunk;
+    if (oled->current_chunk >= OLED_CHUNKS_PER_PAGE) {
+        oled->current_chunk = 0U;
+        oled->page_dirty &= (uint8_t)~(1U << page);
+        oled->current_page = (uint8_t)((oled->current_page + 1U) % OLED_PAGES);
+    }
 }
 
 #ifndef OLED_SSD1306_HOST_TEST

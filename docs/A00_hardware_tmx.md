@@ -7,7 +7,7 @@
 | 功能模块 | 外设实例 | 引脚分配 | 电气/协议参数 | 备注 |
 | :--- | :--- | :--- | :--- | :--- |
 | 无线串口 | `UART1` | `PA8` (TX) / `PA9` (RX) | 460800 bps, 8N1 | 遥测与无线调试 |
-| 视觉模块 | `UART0` | `PA10` (TX) / `PA11` (RX) | — | 需实物核对板载串口冲突；备用方案：编码器 1A 移至 `PB5`，视觉改走 `UART2` (`PB17`/`PB18`) |
+| 视觉模块 | `UART2` | `PB17` (TX) / `PB18` (RX) | 115200 bps, 8N1 | 对接 K230（避让板载 CH340E `PA10`/`PA11`） |
 | 张大头 ZDT_X42S（TTL 串口版） | `UART3` | `PA26` (TX -> R/A/H) / `PA25` (RX -> T/B/L) | 512000 bps, Emm 5.0 快速位置模式 | 12V 电池母线独立供电 |
 | 0.96 寸 OLED | `I2C0` | `PA0` (SDA) / `PA1` (SCL) | 5V 耐压开漏, 400 kHz, 10 Hz 分页刷新 | 非阻塞分页刷新 |
 
@@ -25,7 +25,7 @@
 | 电机 A | `TIMG6_C1` / `GPIO` | `PA22` (PWMA) / `PB20` (AIN1) / `PB24` (AIN2) | — |
 | 电机 B | `TIMG7_C1` / `GPIO` | `PB19` (PWMB) / `PA23` (BIN1) / `PB23` (BIN2) | `BIN2` 已从 `PA2` (ROSC) 迁出 |
 | 电机驱动 STBY | `GPIO` | `PA27` (STBY) | 驱动使能控制 |
-| 编码器 1 | 定时器/正交输入 | `PB18` (E1A) / `PB6` (E1B) | 若视觉改走 `UART2`，`E1A` 移至 `PB5` |
+| 编码器 1 | 定时器/正交输入 | `PB5` (E1A) / `PB6` (E1B) | `E1A` 固定分配 `PB5` |
 | 编码器 2 | 定时器/正交输入 | `PB2` (E2A) / `PB3` (E2B) | — |
 
 ## 4. 人机交互与状态指示
@@ -43,20 +43,21 @@
 
 - `PA2`：ROSC（外部基准电阻）
 - `PA3` ~ `PA6`：晶振引脚
+- `PA10` / `PA11`：天猛星板载 CH340E USB 转串口占用（避让冲突）
 - `PA18`：BSL（引导加载程序控制脚）
 - `PA19` / `PA20`：SWD 调试接口（SWDIO / SWCLK）
 - `PA21`：内部测试脚
-- `PB14` ~ `PB17`：预留避让（其中 `PB17` 为视觉备用 `UART2` 候选脚）
+- `PB14` ~ `PB16`：预留避让
 
 ## 6. 驱动模块与离线测试说明
 
 | 模块文件 | 对应外设与核心能力 | 离线测试 |
 | :--- | :--- | :--- |
-| `firmware/hardware/oled_ssd1306.h/.c` | `I2C0` 400 kHz、8×128 显存、10 Hz 分页非阻塞刷新、NACK/超时自动跳过 | 宿主编译与状态机验证 |
+| `firmware/hardware/oled_ssd1306.h/.c` | `I2C0` 400 kHz、8×128 显存、10 Hz 分页 32 字节分片非阻塞刷新（单次 `< 0.8 ms`）、NACK/超时自动跳过 | 宿主编译与状态机验证 |
 | `firmware/hardware/board_keys.h/.c` | `GPIOB` 6 颗预留独立按键 + `PB21` 备用键，单次读口 + 20 ms 消抖 + 短/长按队列 | `board-keys` |
 | `firmware/hardware/board_indicator.h/.c` | `PA24` 蜂鸣器 + `PB22` LED，非阻塞毫秒级节拍状态机 | `board-indicator` |
 | `firmware/hardware/zdt_x42s.h/.c` | `UART3` 512000 bps，使能/回零/保存零点/急停/Emm 5.0 快速位置模式、`±25°` 软限位 | `zdt-x42s` |
-| `firmware/hardware/vision_uart.h/.c` | `UART0`（可宏切 `VISION_USE_UART2`）`0xAA 0x55` 8 字节紧凑帧解析与超时失效 | `vision-uart` |
+| `firmware/hardware/vision_uart.h/.c` | `UART2`（`PB17`/`PB18`）`0xAA 0x55` 8 字节紧凑帧解析与超时失效 | `vision-uart` |
 
 ## 7. 拓展板对外接口线序总表
 
@@ -67,9 +68,9 @@
 | `H3` | 无线串口 (`UART1`) | `3V3/5V`, `GND`, `PA8`(TX -> RXD), `PA9`(RX <- TXD) |
 | `H4` | 0.96 寸 OLED (`I2C0`) | `3V3/5V`, `GND`, `PA1`(SCL), `PA0`(SDA) |
 | `H5` | 张大头 ZDT_X42S 信号 (`UART3`) | `GND`, `PA26`(TX -> R/A/H), `PA25`(RX <- T/B/L)（TTL 串口版） |
-| `H6` | K230 视觉串口 (`UART0` / 备选 `UART2`) | `GND`, `PA10`(TX -> K230 RX/GPIO12), `PA11`(RX <- K230 TX/GPIO11)（串 330~1000 Ω 电阻） |
+| `H6` | K230 视觉串口 (`UART2`) | `GND`, `PB17`(TX -> K230 RX/GPIO12), `PB18`(RX <- K230 TX/GPIO11)（串 330~1000 Ω 电阻） |
 | `J_CTRL` | 双路直流电机控制 | `PB19`(PWMB), `PB23`(BIN2), `PA23`(BIN1), `PA27`(STBY), `PB20`(AIN1), `PB24`(AIN2), `PA22`(PWMA) |
-| `J_ENC` | 双路正交编码器 | `PB2`(E2A), `PB3`(E2B), `PB18`(E1A), `PB6`(E1B) |
+| `J_ENC` | 双路正交编码器 | `PB2`(E2A), `PB3`(E2B), `PB5`(E1A), `PB6`(E1B) |
 | `J_STEP_PWR` | 12V 步进动力输入 | `12V+`(VBAT 星型直连), `GND`（并接 470~1000 uF / 25V 电解电容） |
 | `J_KEY` | 6 颗独立按键（预留） | `PB0`(KEY1), `PB1`(KEY2), `PB4`(KEY3), `PB10`(KEY4), `PB11`(KEY5), `PB12`(KEY6), `GND` |
 | `J_BUZ` | 有源蜂鸣器 | `PA24`(SIG), `GND` |

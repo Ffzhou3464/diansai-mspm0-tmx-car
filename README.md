@@ -8,7 +8,7 @@
 - **IO 分配**：已审定 35 根核心 IO 分配方案，详见 [docs/A00_hardware_tmx.md](docs/A00_hardware_tmx.md)。
 - **外设组成**：
   - 无线串口（UART1）
-  - 视觉模块（UART0，备选 UART2）
+  - 视觉模块（UART2，PB17/PB18）
   - 张大头 ZDT_X42S TTL 串口闭环步进电机（UART3）
   - 0.96 寸 OLED（I2C0）
   - 八路灰度传感器（GPIO 译码 + 数字输出）

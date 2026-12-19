@@ -7,8 +7,10 @@
 
 #define OLED_WIDTH 128U
 #define OLED_PAGES 8U
+#define OLED_CHUNK_BYTES 32U
+#define OLED_CHUNKS_PER_PAGE (OLED_WIDTH / OLED_CHUNK_BYTES)
 #define OLED_ADDR_7BIT 0x3CU
-#define OLED_PAGE_PERIOD_US 12500U /* 8 pages * 12.5 ms = 100 ms (10 Hz) */
+#define OLED_CHUNK_PERIOD_US 3125U /* 32 chunks * 3.125 ms = 100 ms (10 Hz) */
 #define OLED_RETRY_US 1000000U
 
 typedef struct {
@@ -32,6 +34,7 @@ typedef struct {
     uint8_t fb[OLED_PAGES][OLED_WIDTH];
     uint8_t page_dirty;
     uint8_t current_page;
+    uint8_t current_chunk;
     bool present;
     bool initialized;
     uint32_t last_page_us;
