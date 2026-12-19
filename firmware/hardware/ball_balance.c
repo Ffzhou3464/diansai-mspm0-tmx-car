@@ -1,0 +1,168 @@
+#include "ball_balance.h"
+#include <math.h>
+#include <string.h>
+
+#define BALL_DEG_TO_RAD 0.01745329251994329577f
+#define BALL_RAD_TO_DEG 57.2957795130823208768f
+
+static BallBalanceConfig default_config(void)
+{
+    return (BallBalanceConfig){
+        .kp = BALL_BALANCE_DEFAULT_KP,
+        .kd = BALL_BALANCE_DEFAULT_KD,
+        .k_ff = BALL_BALANCE_DEFAULT_KFF,
+        .k_tilt = BALL_BALANCE_DEFAULT_KTILT,
+        .limit_cdeg = BALL_BALANCE_DEFAULT_LIMIT_CDEG,
+        .axis = 0U,
+        .sign = 1,
+    };
+}
+
+static bool config_valid(const BallBalanceConfig *cfg)
+{
+    if (!cfg) return false;
+    if (!isfinite(cfg->kp) || cfg->kp < 0.0f) return false;
+    if (!isfinite(cfg->kd) || cfg->kd < 0.0f) return false;
+    if (!isfinite(cfg->k_ff) || cfg->k_ff < 0.0f) return false;
+    if (!isfinite(cfg->k_tilt) || cfg->k_tilt < 0.0f) return false;
+    if (cfg->limit_cdeg < BALL_BALANCE_MIN_LIMIT_CDEG ||
+        cfg->limit_cdeg > BALL_BALANCE_MAX_LIMIT_CDEG) return false;
+    if (cfg->axis > 1U) return false;
+    if (cfg->sign != 1 && cfg->sign != -1) return false;
+    return true;
+}
+
+static float clamp_f(float value, float low, float high)
+{
+    if (value < low) return low;
+    if (value > high) return high;
+    return value;
+}
+
+void BallBalance_Init(BallBalance *bb, const BallBalanceConfig *cfg)
+{
+    if (!bb) return;
+    memset(bb, 0, sizeof *bb);
+    bb->config = config_valid(cfg) ? *cfg : default_config();
+}
+
+bool BallBalance_SetConfig(BallBalance *bb, const BallBalanceConfig *cfg)
+{
+    if (!bb || !config_valid(cfg)) return false;
+    bb->config = *cfg;
+    return true;
+}
+
+void BallBalance_SetEnabled(BallBalance *bb, bool enable)
+{
+    if (!bb) return;
+    if (enable && !bb->enabled) {
+        bb->enabled = true;
+        bb->prev_vis_valid = false;
+        bb->have_prev_speed = false;
+        bb->vel_filt_mm_s = 0.0f;
+        bb->accel_filt_mps2 = 0.0f;
+        bb->cmd_cdeg = 0;
+        bb->cmd_deg_f = 0.0f;
+        bb->last_theta_pd_deg = 0.0f;
+        bb->last_theta_ff_deg = 0.0f;
+        bb->last_theta_tilt_deg = 0.0f;
+    } else if (!enable) {
+        bb->enabled = false;
+        bb->prev_vis_valid = false;
+        bb->have_prev_speed = false;
+        bb->vel_filt_mm_s = 0.0f;
+        bb->accel_filt_mps2 = 0.0f;
+        bb->cmd_cdeg = 0;
+        bb->cmd_deg_f = 0.0f;
+    }
+}
+
+bool BallBalance_SetTargetMm(BallBalance *bb, float target_mm)
+{
+    if (!bb || !isfinite(target_mm)) return false;
+    if (target_mm < -BALL_BALANCE_HALF_LEN_MM || target_mm > BALL_BALANCE_HALF_LEN_MM) {
+        return false;
+    }
+    bb->target_mm = target_mm;
+    return true;
+}
+
+int32_t BallBalance_Step(BallBalance *bb, const BallBalanceInput *in)
+{
+    if (!bb || !in) return 0;
+    if (!bb->enabled) {
+        bb->prev_vis_valid = false;
+        return bb->cmd_cdeg;
+    }
+
+    const float dt_s = (isfinite(in->dt_s) && in->dt_s > 0.001f) ? in->dt_s : 0.02f;
+    const float v_mps = isfinite(in->speed_cms) ? (in->speed_cms * 0.01f) : 0.0f;
+
+    float a_beam = 0.0f;
+    if (bb->config.axis == 0U) {
+        if (bb->have_prev_speed) {
+            const float raw_accel = (v_mps - bb->prev_speed_mps) / dt_s;
+            bb->accel_filt_mps2 += BALL_BALANCE_ACCEL_ALPHA * (raw_accel - bb->accel_filt_mps2);
+        } else {
+            bb->accel_filt_mps2 = 0.0f;
+            bb->have_prev_speed = true;
+        }
+        bb->prev_speed_mps = v_mps;
+        a_beam = bb->accel_filt_mps2;
+    } else {
+        const float gz_rad_s = (in->imu_valid && isfinite(in->gyro_z_dps))
+            ? (in->gyro_z_dps * BALL_DEG_TO_RAD)
+            : 0.0f;
+        a_beam = v_mps * gz_rad_s;
+    }
+
+    const float theta_ff = bb->config.k_ff *
+                           (-atan2f(a_beam, BALL_BALANCE_GRAVITY_MPS2) * BALL_RAD_TO_DEG);
+
+    float chassis_tilt_deg = 0.0f;
+    if (in->imu_valid) {
+        chassis_tilt_deg = (bb->config.axis == 0U) ? in->pitch_deg : in->roll_deg;
+        if (!isfinite(chassis_tilt_deg)) chassis_tilt_deg = 0.0f;
+    }
+    const float theta_tilt = -bb->config.k_tilt * chassis_tilt_deg;
+
+    float theta_pd = 0.0f;
+    if (!in->vis_valid || !isfinite(in->pos_mm)) {
+        bb->prev_vis_valid = false;
+        const float max_step_deg = (BALL_BALANCE_RAMP_CDEG_S * 0.01f) * dt_s;
+        if (bb->cmd_deg_f > max_step_deg) {
+            bb->cmd_deg_f -= max_step_deg;
+        } else if (bb->cmd_deg_f < -max_step_deg) {
+            bb->cmd_deg_f += max_step_deg;
+        } else {
+            bb->cmd_deg_f = 0.0f;
+        }
+    } else {
+        if (bb->prev_vis_valid) {
+            const float raw_vel = (in->pos_mm - bb->prev_pos_mm) / dt_s;
+            bb->vel_filt_mm_s += BALL_BALANCE_VEL_ALPHA * (raw_vel - bb->vel_filt_mm_s);
+        } else {
+            bb->vel_filt_mm_s = 0.0f;
+        }
+        bb->prev_pos_mm = in->pos_mm;
+        bb->prev_vis_valid = true;
+
+        theta_pd = bb->config.kp * (bb->target_mm - in->pos_mm) -
+                   bb->config.kd * bb->vel_filt_mm_s;
+        const float limit_deg = (float)bb->config.limit_cdeg * 0.01f;
+        const float raw_cmd_deg = (float)bb->config.sign * (theta_pd + theta_ff + theta_tilt);
+        bb->cmd_deg_f = clamp_f(raw_cmd_deg, -limit_deg, limit_deg);
+    }
+
+    bb->last_theta_pd_deg = theta_pd;
+    bb->last_theta_ff_deg = theta_ff;
+    bb->last_theta_tilt_deg = theta_tilt;
+
+    const float cdeg_f = bb->cmd_deg_f * 100.0f;
+    int32_t cdeg = (int32_t)(cdeg_f + (cdeg_f < 0.0f ? -0.5f : 0.5f));
+    if (cdeg > bb->config.limit_cdeg) cdeg = bb->config.limit_cdeg;
+    if (cdeg < -bb->config.limit_cdeg) cdeg = -bb->config.limit_cdeg;
+    bb->cmd_cdeg = cdeg;
+    return bb->cmd_cdeg;
+}

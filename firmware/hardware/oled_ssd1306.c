@@ -162,27 +162,27 @@ void Oled_DrawText(OledState *oled, uint8_t col_char, uint8_t page, const char *
 void Oled_RenderH26Status(OledState *oled, const OledH26Status *status)
 {
     if (!oled || !status) return;
-    char line[22];
-    Oled_Clear(oled);
-    snprintf(line, sizeof line, "H26 T%u S%u %lu.%01lus",
-             (unsigned)status->task_id, (unsigned)status->state,
+    static const char *const k_state_names[] = {"IDLE", "RUN", "DONE", "FAIL", "ABRT"};
+    const char *state_str = (status->state < (sizeof k_state_names / sizeof k_state_names[0]))
+        ? k_state_names[status->state]
+        : "IDLE";
+    char line0[22];
+    char line3[22];
+    snprintf(line0, sizeof line0, "T%u %s", (unsigned)status->task_id, state_str);
+    snprintf(line3, sizeof line3, "TIME: %lu.%01lu s",
              (unsigned long)(status->elapsed_ms / 1000U),
              (unsigned long)((status->elapsed_ms % 1000U) / 100U));
-    Oled_DrawText(oled, 0U, 0U, line);
-
-    snprintf(line, sizeof line, "SPD:%d RPM", (int)status->speed_rpm);
-    Oled_DrawText(oled, 0U, 2U, line);
-
-    snprintf(line, sizeof line, "DST:%ld mm", (long)status->dist_mm);
-    Oled_DrawText(oled, 0U, 3U, line);
-
-    if (status->ball_valid) {
-        snprintf(line, sizeof line, "BALL T:%d M:%d",
-                 (int)status->ball_target_mm, (int)status->ball_meas_mm);
-    } else {
-        snprintf(line, sizeof line, "BALL T:%d M:---", (int)status->ball_target_mm);
+    if (oled->has_rendered &&
+        strcmp(oled->last_line0, line0) == 0 &&
+        strcmp(oled->last_line3, line3) == 0) {
+        return;
     }
-    Oled_DrawText(oled, 0U, 5U, line);
+    memcpy(oled->last_line0, line0, sizeof line0);
+    memcpy(oled->last_line3, line3, sizeof line3);
+    oled->has_rendered = true;
+    Oled_Clear(oled);
+    Oled_DrawText(oled, 0U, 0U, line0);
+    Oled_DrawText(oled, 0U, 3U, line3);
 }
 
 void Oled_Poll(OledState *oled, uint32_t now_us)

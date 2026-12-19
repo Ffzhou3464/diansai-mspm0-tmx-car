@@ -37,6 +37,9 @@ typedef struct {
     uint8_t current_chunk;
     bool present;
     bool initialized;
+    bool has_rendered;
+    char last_line0[22];
+    char last_line3[22];
     uint32_t last_page_us;
     uint32_t last_retry_us;
     uint32_t error_count;

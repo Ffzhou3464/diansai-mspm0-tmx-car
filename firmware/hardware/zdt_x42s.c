@@ -170,8 +170,8 @@ ZdtX42sPort ZdtX42s_Mspm0Port(void)
     DL_UART_Main_setClockConfig(UART3, &clk);
     DL_UART_Main_init(UART3, &cfg);
     DL_UART_Main_setOversampling(UART3, DL_UART_OVERSAMPLING_RATE_16X);
-    /* 80 MHz / (16 * (9 + 49/64)) = 512000 bps */
-    DL_UART_Main_setBaudRateDivisor(UART3, 9U, 49U);
+    /* 80 MHz / (16 * (43 + 26/64)) = 115207.2 bps (-0.008% vs 115200) */
+    DL_UART_Main_setBaudRateDivisor(UART3, 43U, 26U);
     DL_UART_Main_enableFIFOs(UART3);
     DL_UART_Main_enable(UART3);
     return (ZdtX42sPort){.uart_write = mspm0_uart3_write, .ctx = NULL};

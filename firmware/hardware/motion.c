@@ -56,6 +56,7 @@ static bool settling;
 static float latest_motion_yaw_deg;
 static uint32_t latest_motion_losses, latest_motion_sample_us;
 static bool latest_motion_imu_valid;
+static float latest_linear_speed_cms;
 static float move_max_speed_cms, move_max_rpm, move_start_distance_mm;
 static float move_start_x_mm, move_start_y_mm, move_target_yaw_deg, move_prev_diff_rpm;
 static bool move_has_heading, move_heading_invert;
@@ -151,6 +152,7 @@ void Motion_Init(void)
     latest_motion_yaw_deg = 0.0f;
     latest_motion_losses = latest_motion_sample_us = 0U;
     latest_motion_imu_valid = false;
+    latest_linear_speed_cms = 0.0f;
     move_start_distance_mm = 0.0f;
     move_start_x_mm = move_start_y_mm = move_target_yaw_deg = move_prev_diff_rpm = 0.0f;
     move_has_heading = move_heading_invert = false;
@@ -273,6 +275,11 @@ bool Motion_SeqAddStep(const MotionSeqStep *step)
 bool Motion_IsRunning(void)
 {
     return task.state == MOTION_STATE_RUNNING;
+}
+
+float Motion_GetLinearSpeedCms(void)
+{
+    return latest_linear_speed_cms;
 }
 
 static float cms_to_rpm(float speed_cms)
@@ -585,16 +592,26 @@ static void integrate_odometry(const MotorSpeedSample *sample, float yaw_deg, bo
     if (sample->encoder_status != ENCODER_SPEED_READY) {
         previous_yaw_valid = false;
         odometry.heading_valid = false;
+        latest_linear_speed_cms = 0.0f;
         return;
     }
     MotorSpeedConfig config;
     if (!Motor_SpeedReadConfig(&config) || config.encoder.counts_per_rev_1 <= 0.0f ||
-        config.encoder.counts_per_rev_2 <= 0.0f) return;
+        config.encoder.counts_per_rev_2 <= 0.0f) {
+        latest_linear_speed_cms = 0.0f;
+        return;
+    }
     const float da_mm = (float)sample->speed.delta_1 * WHEEL_CIRCUMFERENCE_MM /
                         config.encoder.counts_per_rev_1;
     const float db_mm = (float)sample->speed.delta_2 * WHEEL_CIRCUMFERENCE_MM /
                         config.encoder.counts_per_rev_2;
     const float ds_mm = 0.5f * (da_mm + db_mm);
+    if (sample->speed.interval_us > 0U) {
+        latest_linear_speed_cms = ds_mm * 100000.0f / (float)sample->speed.interval_us;
+    } else {
+        latest_linear_speed_cms = 0.5f * (sample->speed.filtered_rpm_1 + sample->speed.filtered_rpm_2) *
+                                  (WHEEL_CIRCUMFERENCE_MM / 600.0f);
+    }
     odometry.dist_a_mm += da_mm;
     odometry.dist_b_mm += db_mm;
     odometry.dist_mm += ds_mm;

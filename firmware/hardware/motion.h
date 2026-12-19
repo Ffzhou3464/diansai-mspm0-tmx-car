@@ -132,6 +132,7 @@ void Motion_OnSample(const MotorSpeedSample *sample, float current_yaw_deg, floa
 void Motion_Check(uint32_t now_us, float current_yaw_deg, uint32_t attitude_losses,
                   bool imu_valid);
 bool Motion_IsRunning(void);
+float Motion_GetLinearSpeedCms(void);
 void Motion_Abort(MotionFailure reason);
 
 #endif

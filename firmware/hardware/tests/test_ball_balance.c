@@ -1,0 +1,179 @@
+#ifdef BALL_BALANCE_HOST_TEST
+#include "ball_balance.h"
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+
+static void test_defaults_and_enable_safety(void)
+{
+    BallBalance bb;
+    BallBalance_Init(&bb, NULL);
+    assert(!bb.enabled);
+    assert(bb.cmd_cdeg == 0);
+    assert(fabsf(bb.config.kp - 0.08f) < 1e-6f);
+    assert(fabsf(bb.config.kd - 0.035f) < 1e-6f);
+    assert(bb.config.limit_cdeg == 1000);
+    assert(bb.config.axis == 0U);
+    assert(bb.config.sign == 1);
+
+    BallBalanceInput in = {
+        .pos_mm = 50.0f,
+        .vis_valid = true,
+        .dt_s = 0.02f,
+    };
+    assert(BallBalance_Step(&bb, &in) == 0);
+    assert(bb.cmd_cdeg == 0);
+
+    BallBalance_SetEnabled(&bb, true);
+    assert(bb.enabled);
+    assert(bb.cmd_cdeg == 0);
+}
+
+static void test_pd_direction_and_clamp(void)
+{
+    BallBalance bb;
+    BallBalance_Init(&bb, NULL);
+    BallBalance_SetEnabled(&bb, true);
+
+    /* Ball at +50 mm, target 0 mm -> negative tilt to roll back toward 0. */
+    BallBalanceInput in = {
+        .pos_mm = 50.0f,
+        .vis_valid = true,
+        .dt_s = 0.02f,
+    };
+    int32_t cmd1 = BallBalance_Step(&bb, &in);
+    assert(cmd1 < 0);
+    assert(cmd1 == -400); /* 0.08 * (-50) = -4.00 deg = -400 cdeg */
+
+    /* Ball moving rapidly in + direction (+100 mm/s) -> stronger negative damping. */
+    in.pos_mm = 52.0f;
+    int32_t cmd2 = BallBalance_Step(&bb, &in);
+    assert(cmd2 < cmd1);
+
+    /* Extreme error clamps to +-1000 cdeg (+-10.0 deg). */
+    BallBalanceConfig cfg = bb.config;
+    cfg.kp = 0.5f;
+    assert(BallBalance_SetConfig(&bb, &cfg));
+    in.pos_mm = 120.0f;
+    int32_t clamped_neg = BallBalance_Step(&bb, &in);
+    assert(clamped_neg == -1000);
+
+    in.pos_mm = -120.0f;
+    int32_t clamped_pos = BallBalance_Step(&bb, &in);
+    assert(clamped_pos == 1000);
+}
+
+static void test_lost_ball_smooth_return(void)
+{
+    BallBalance bb;
+    BallBalance_Init(&bb, NULL);
+    BallBalance_SetEnabled(&bb, true);
+
+    BallBalanceInput in = {
+        .pos_mm = 100.0f,
+        .vis_valid = true,
+        .dt_s = 0.02f,
+    };
+    int32_t cmd = BallBalance_Step(&bb, &in);
+    assert(cmd == -800); /* -8.00 deg */
+
+    /* Lose ball -> ramp back smoothly toward 0 cdeg. */
+    in.vis_valid = false;
+    int32_t prev = cmd;
+    for (int i = 0; i < 30; ++i) {
+        int32_t cur = BallBalance_Step(&bb, &in);
+        assert(cur >= prev && cur <= 0);
+        prev = cur;
+    }
+    assert(prev == 0);
+}
+
+static void test_longitudinal_accel_feedforward(void)
+{
+    BallBalance bb;
+    BallBalance_Init(&bb, NULL);
+    BallBalance_SetEnabled(&bb, true);
+
+    /* First frame establishes speed baseline (0 cm/s). */
+    BallBalanceInput in = {
+        .pos_mm = 0.0f,
+        .vis_valid = true,
+        .speed_cms = 0.0f,
+        .dt_s = 0.02f,
+    };
+    (void)BallBalance_Step(&bb, &in);
+
+    /* Accelerate forward (+100 cm/s in 0.02 s -> +50 m/s^2 raw, filtered 17.5 m/s^2). */
+    in.speed_cms = 100.0f;
+    int32_t cmd = BallBalance_Step(&bb, &in);
+    assert(bb.last_theta_ff_deg < -10.0f);
+    assert(cmd == -1000);
+}
+
+static void test_lateral_centrifugal_feedforward(void)
+{
+    BallBalance bb;
+    BallBalanceConfig cfg = {
+        .kp = 0.08f,
+        .kd = 0.035f,
+        .k_ff = 1.0f,
+        .k_tilt = 1.0f,
+        .limit_cdeg = 1000,
+        .axis = 1U,
+        .sign = 1,
+    };
+    BallBalance_Init(&bb, &cfg);
+    BallBalance_SetEnabled(&bb, true);
+
+    /* v = 1.0 m/s (100 cm/s), gyro_z = 90 deg/s (~1.5708 rad/s) -> a_lat ~1.57 m/s^2. */
+    BallBalanceInput in = {
+        .pos_mm = 0.0f,
+        .vis_valid = true,
+        .speed_cms = 100.0f,
+        .gyro_z_dps = 90.0f,
+        .imu_valid = true,
+        .dt_s = 0.02f,
+    };
+    int32_t cmd = BallBalance_Step(&bb, &in);
+    /* -atan2(1.5708, 9.80665) * 57.29578 ~ -9.10 deg -> -910 cdeg */
+    assert(cmd < -850 && cmd > -960);
+}
+
+static void test_chassis_tilt_isolation(void)
+{
+    BallBalance bb;
+    BallBalance_Init(&bb, NULL);
+    BallBalance_SetEnabled(&bb, true);
+
+    /* Axis 0 uses pitch_deg: chassis pitched +5.0 deg -> beam compensates -5.0 deg. */
+    BallBalanceInput in = {
+        .pos_mm = 0.0f,
+        .vis_valid = true,
+        .pitch_deg = 5.0f,
+        .roll_deg = -7.0f,
+        .imu_valid = true,
+        .dt_s = 0.02f,
+    };
+    int32_t cmd = BallBalance_Step(&bb, &in);
+    assert(cmd == -500);
+
+    /* Axis 1 uses roll_deg: chassis rolled -7.0 deg -> beam compensates +7.0 deg. */
+    BallBalanceConfig cfg = bb.config;
+    cfg.axis = 1U;
+    assert(BallBalance_SetConfig(&bb, &cfg));
+    cmd = BallBalance_Step(&bb, &in);
+    assert(cmd == 700);
+}
+
+int main(void)
+{
+    test_defaults_and_enable_safety();
+    test_pd_direction_and_clamp();
+    test_lost_ball_smooth_return();
+    test_longitudinal_accel_feedforward();
+    test_lateral_centrifugal_feedforward();
+    test_chassis_tilt_isolation();
+    puts("test_ball_balance PASS");
+    return 0;
+}
+#endif

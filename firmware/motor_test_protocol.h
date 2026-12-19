@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "hardware/motor_store.h"
+#include "hardware/ball_balance.h"
+#include "hardware/zdt_x42s.h"
 
 typedef int (*MotorTestSend)(void *context, const char *line, size_t length);
 
@@ -12,6 +14,8 @@ typedef struct {
     MotorTestSend send;
     void *context;
     MotorStore *store;
+    BallBalance *ball;
+    ZdtX42s *stepper;
     char input[96], last_command[96], last_reply[192];
     size_t length;
     uint32_t last_id;
@@ -24,6 +28,7 @@ typedef struct {
 /* Foreground only. send copies the whole LF-terminated reply. */
 void MotorTest_Init(MotorTestProtocol *p, MotorTestSend send, void *context,
                     bool invert_a, bool invert_b, MotorStore *store);
+void MotorTest_SetBallContext(MotorTestProtocol *p, BallBalance *ball, ZdtX42s *stepper);
 void MotorTest_ResetInput(MotorTestProtocol *p);
 void MotorTest_SetImuState(MotorTestProtocol *p, float yaw_deg, float gz_dps,
                            uint32_t attitude_losses, bool valid);

@@ -18,12 +18,14 @@ typedef enum {
     UNKNOWN, STATUS, GETPID, SETPID, TARGET, START, STOP, PING, GETENC, SETENC, GETDZ, SETDZ, SAVE, GETSTORE,
     GETSPEED, PROBEDZ, STEPID, PROBETURN, ODOMRESET, MOVE, TURN, TRACK,
     SEQCLEAR, SEQADD, SEQSTART, GETFF, SETFF,
+    BALLZERO, BALLHOME, BALLEN, BALLSET, BALLPID, BALLANG,
 } MotorTestAction;
 
 static const char *const actions[] = {
     "UNKNOWN", "STATUS", "GETPID", "SETPID", "TARGET", "START", "STOP", "PING", "GETENC", "SETENC",
     "GETDZ", "SETDZ", "SAVE", "GETSTORE", "GETSPEED", "PROBEDZ", "STEPID", "PROBETURN",
     "ODOMRESET", "MOVE", "TURN", "TRACK", "SEQCLEAR", "SEQADD", "SEQSTART", "GETFF", "SETFF",
+    "BALLZERO", "BALLHOME", "BALLEN", "BALLSET", "BALLPID", "BALLANG",
 };
 
 static bool number(const char *text, uint32_t *value)
@@ -306,6 +308,77 @@ static MotorTestError speed_reply(MotorTestProtocol *p, uint32_t id, uint32_t no
     return 0;
 }
 
+static MotorTestError ball_command(MotorTestProtocol *p, MotorTestAction action,
+                                    const char *const *fields)
+{
+    if (!p->ball || !p->stepper) return MCTL_NOT_READY;
+    if (action == BALLZERO) {
+        return ZdtX42s_SaveZero(p->stepper) ? 0 : MCTL_NOT_READY;
+    }
+    if (action == BALLHOME) {
+        BallBalance_SetEnabled(p->ball, false);
+        if (!ZdtX42s_SetEnable(p->stepper, true) ||
+            !ZdtX42s_HomeSingleTurn(p->stepper)) return MCTL_NOT_READY;
+        return 0;
+    }
+    if (action == BALLEN) {
+        uint32_t en = 0U;
+        if (!number(fields[4], &en)) return MCTL_BAD_FORMAT;
+        if (en > 1U) return MCTL_RANGE;
+        if (en != 0U) {
+            if (!ZdtX42s_SetEnable(p->stepper, true) ||
+                !ZdtX42s_FastPosInit(p->stepper, 300U, 200U, true)) return MCTL_NOT_READY;
+            BallBalance_SetEnabled(p->ball, true);
+            (void)ZdtX42s_FastPosMoveCdeg(p->stepper, 0);
+        } else {
+            BallBalance_SetEnabled(p->ball, false);
+            (void)ZdtX42s_FastPosMoveCdeg(p->stepper, 0);
+        }
+        return 0;
+    }
+    if (action == BALLSET) {
+        int32_t target_01mm = 0;
+        if (!signed_integer(fields[4], &target_01mm)) return MCTL_BAD_FORMAT;
+        if (target_01mm < -1200 || target_01mm > 1200) return MCTL_RANGE;
+        return BallBalance_SetTargetMm(p->ball, (float)target_01mm * 0.1f) ? 0 : MCTL_RANGE;
+    }
+    if (action == BALLPID) {
+        uint32_t kp_m, kd_m, kff_m, ktilt_m, limit_cdeg, axis;
+        int32_t sign = 0;
+        if (!number(fields[4], &kp_m) || !number(fields[5], &kd_m) ||
+            !number(fields[6], &kff_m) || !number(fields[7], &ktilt_m) ||
+            !number(fields[8], &limit_cdeg) || !number(fields[9], &axis) ||
+            !signed_integer(fields[10], &sign)) {
+            return MCTL_BAD_FORMAT;
+        }
+        if (limit_cdeg < 100U || limit_cdeg > 2500U || axis > 1U ||
+            (sign != 1 && sign != -1)) {
+            return MCTL_RANGE;
+        }
+        const BallBalanceConfig cfg = {
+            .kp = (float)kp_m / 1000.0f,
+            .kd = (float)kd_m / 1000.0f,
+            .k_ff = (float)kff_m / 1000.0f,
+            .k_tilt = (float)ktilt_m / 1000.0f,
+            .limit_cdeg = (int32_t)limit_cdeg,
+            .axis = (uint8_t)axis,
+            .sign = (int8_t)sign,
+        };
+        return BallBalance_SetConfig(p->ball, &cfg) ? 0 : MCTL_RANGE;
+    }
+    if (action == BALLANG) {
+        if (p->ball->enabled) return MCTL_RUNNING;
+        int32_t angle_cdeg = 0;
+        if (!signed_integer(fields[4], &angle_cdeg)) return MCTL_BAD_FORMAT;
+        if (angle_cdeg < -2500 || angle_cdeg > 2500) return MCTL_RANGE;
+        if (!ZdtX42s_SetEnable(p->stepper, true)) return MCTL_NOT_READY;
+        if (!p->stepper->fast_pos_inited &&
+            !ZdtX42s_FastPosInit(p->stepper, 300U, 200U, true)) return MCTL_NOT_READY;
+        return ZdtX42s_FastPosMoveCdeg(p->stepper, angle_cdeg) ? 0 : MCTL_NOT_READY;
+    }
+    return MCTL_BAD_ACTION;
+}
+
 static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction action,
                               const char *const *fields, unsigned count, uint32_t now_us, bool imu_busy)
 {
@@ -361,6 +434,13 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
     }
     if (action == GETFF || action == SETFF) {
         return feedforward_command(p, id, now_us, action, fields);
+    }
+    if (action == BALLZERO || action == BALLHOME || action == BALLEN ||
+        action == BALLSET || action == BALLPID || action == BALLANG) {
+        MotorTestError ball_err = ball_command(p, action, fields);
+        if (ball_err) return ball_err;
+        state_reply(p->last_reply, sizeof p->last_reply, id, action, now_us);
+        return 0;
     }
     MotorSpeedState state;
     MotorSpeedConfig c;
@@ -532,6 +612,8 @@ static void command(MotorTestProtocol *p, uint32_t now_us, bool imu_busy, bool r
     if (action == SETFF) expected = 6U;
     if (action == SETENC || action == SETDZ) expected = 8U;
     if (action == TRACK) expected = 10U;
+    if (action == BALLEN || action == BALLSET || action == BALLANG) expected = 5U;
+    if (action == BALLPID) expected = 11U;
     if (action == SEQADD) {
         if (count > 4U && strcmp(fields[4], "TRACK") == 0) expected = 11U;
         else if (count > 4U && (strcmp(fields[4], "MOVE") == 0 ||
@@ -576,6 +658,13 @@ void MotorTest_Init(MotorTestProtocol *p, MotorTestSend send, void *context,
     *p = (MotorTestProtocol){
         .send = send, .context = context, .invert_a = invert_a, .invert_b = invert_b, .store = store,
     };
+}
+
+void MotorTest_SetBallContext(MotorTestProtocol *p, BallBalance *ball, ZdtX42s *stepper)
+{
+    if (!p) return;
+    p->ball = ball;
+    p->stepper = stepper;
 }
 
 void MotorTest_ResetInput(MotorTestProtocol *p)

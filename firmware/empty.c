@@ -10,6 +10,7 @@
 #include "hardware/board_indicator.h"
 #include "hardware/zdt_x42s.h"
 #include "hardware/vision_uart.h"
+#include "hardware/ball_balance.h"
 #include "motor_test_protocol.h"
 #include <math.h>
 #include <stdio.h>
@@ -38,6 +39,7 @@ static BoardKeys board_keys;
 static BoardIndicator board_indicator;
 static ZdtX42s stepper_x42s;
 static VisionUart vision_uart;
+static BallBalance ball_balance;
 
 static int send_formatted(bool high, const char *line, size_t capacity, int length);
 
@@ -91,7 +93,14 @@ static void motion_telemetry_service(uint32_t now, char *line, uint16_t capacity
             }
         }
         const bool odom_reset = odometry.revision != reported_odom_revision;
-        if ((odom_reset || now - last_odom_us >= 100000U) && tx.low_count < IMU_TX_LOW_SLOTS) {
+        const bool odom_nonzero = fabsf(odometry.dist_mm) > 0.01f ||
+                                  fabsf(odometry.x_mm) > 0.01f ||
+                                  fabsf(odometry.y_mm) > 0.01f ||
+                                  fabsf(odometry.yaw_deg) > 0.01f;
+        const uint32_t odom_period_us = Motion_IsRunning() ? 100000U : 500000U;
+        const bool odom_periodic = (Motion_IsRunning() || odom_nonzero) &&
+                                   (uint32_t)(now - last_odom_us) >= odom_period_us;
+        if ((odom_reset || odom_periodic) && tx.low_count < IMU_TX_LOW_SLOTS) {
             const int n = snprintf(line, capacity, "MODOM,1,%lu,%ld,%ld,%ld,%ld,%ld,%ld,%u\n",
                 (unsigned long)odometry.time_us,
                 scaled_motion(odometry.x_mm, 1.0f), scaled_motion(odometry.y_mm, 1.0f),
@@ -507,7 +516,11 @@ int main(void)
     uint32_t sequence = 0, gray_sequence = 0;
     uint32_t last_imu = 0, last_gray_scan = 0, last_gray_report = 0;
     uint32_t last_ui_tick = 0, last_oled_render = 0;
-    uint32_t last_stats = 0, last_motor_stats = 0;
+    uint32_t last_stats = 0;
+    uint8_t reported_gray_bits = 0U;
+    bool have_gray_report = false;
+    bool run_timer_active = false;
+    uint32_t run_start_us = 0U, run_elapsed_ms = 0U;
     uint32_t reported_high = 0, reported_low = 0;
     uint32_t reported_hw_errors = 0, reported_rx_full = 0;
     SYSCFG_DL_init();
@@ -536,6 +549,8 @@ int main(void)
         BoardIndicator_Init(&board_indicator, &ind_port, boot_now / 1000U);
         ZdtX42sPort zdt_port = ZdtX42s_Mspm0Port();
         ZdtX42s_Init(&stepper_x42s, &zdt_port, NULL);
+        BallBalance_Init(&ball_balance, NULL);
+        MotorTest_SetBallContext(&motor_protocol, &ball_balance, &stepper_x42s);
         Vision_Init(&vision_uart, VISION_DEFAULT_TIMEOUT_US);
         Vision_Mspm0Init();
     }
@@ -571,25 +586,44 @@ int main(void)
                 (void)key_evt;
             }
             BoardIndicator_Update(&board_indicator, now_ms);
+            if (ball_balance.enabled) {
+                VisionBallState vis_ball;
+                Vision_GetBallState(&vision_uart, now, &vis_ball);
+                const BallBalanceInput bb_in = {
+                    .pos_mm = (float)vis_ball.ball_pos_01mm * 0.1f,
+                    .vis_valid = vis_ball.valid,
+                    .speed_cms = Motion_GetLinearSpeedCms(),
+                    .gyro_z_dps = imu.gyro_dps[2],
+                    .pitch_deg = imu.pitch_deg,
+                    .roll_deg = imu.roll_deg,
+                    .imu_valid = motion_imu_ready(now),
+                    .dt_s = 0.02f,
+                };
+                int32_t cmd_cdeg = BallBalance_Step(&ball_balance, &bb_in);
+                (void)ZdtX42s_FastPosMoveCdeg(&stepper_x42s, cmd_cdeg);
+            }
         }
-        if ((uint32_t)(now - last_oled_render) >= 100000U) {
-            last_oled_render += ((uint32_t)(now - last_oled_render) / 100000U) * 100000U;
+        {
             MotionTaskInfo m_task;
-            MotionOdometry m_odom;
-            VisionBallState vis_ball;
-            OledH26Status h26 = {0};
-            h26.elapsed_ms = now / 1000U;
-            if (Motion_ReadTask(&m_task)) {
+            bool is_running = Motion_ReadTask(&m_task) && m_task.state == MOTION_STATE_RUNNING;
+            if (is_running) {
+                if (!run_timer_active) {
+                    run_timer_active = true;
+                    run_start_us = now;
+                }
+                run_elapsed_ms = (uint32_t)(now - run_start_us) / 1000U;
+            } else if (run_timer_active) {
+                run_elapsed_ms = (uint32_t)(now - run_start_us) / 1000U;
+                run_timer_active = false;
+            }
+            if ((uint32_t)(now - last_oled_render) >= 100000U) {
+                last_oled_render += ((uint32_t)(now - last_oled_render) / 100000U) * 100000U;
+                OledH26Status h26 = {0};
+                h26.elapsed_ms = run_elapsed_ms;
                 h26.task_id = (uint8_t)m_task.mode;
                 h26.state = (uint8_t)m_task.state;
+                Oled_RenderH26Status(&oled, &h26);
             }
-            if (Motion_ReadOdometry(&m_odom)) {
-                h26.dist_mm = (int32_t)m_odom.dist_mm;
-            }
-            Vision_GetBallState(&vision_uart, now, &vis_ball);
-            h26.ball_meas_mm = (int16_t)(vis_ball.ball_pos_01mm / 10);
-            h26.ball_valid = vis_ball.valid;
-            Oled_RenderH26Status(&oled, &h26);
         }
         Oled_Poll(&oled, now);
         if (motor_ready) motor_telemetry_service(now, line, sizeof line);
@@ -610,8 +644,9 @@ int main(void)
             latest_gray_valid = true;
         }
         Motion_SetGrayInput(latest_gray_bits, latest_gray_us, latest_gray_valid);
-        if (latest_gray_valid && (uint32_t)(now - last_gray_report) >= 50000U) {
-            last_gray_report = now;
+        if (latest_gray_valid &&
+            (!have_gray_report || latest_gray_bits != reported_gray_bits ||
+             (uint32_t)(now - last_gray_report) >= 200000U)) {
             if (tx.low_count < IMU_TX_LOW_SLOTS) {
                 char bits[9];
                 for (unsigned i = 0; i < 8U; ++i)
@@ -619,7 +654,12 @@ int main(void)
                 bits[8] = '\0';
                 length = snprintf(line, sizeof line, "GRAY X1..X8=%s LOG seq=%lu uptime_ms=%lu\n",
                                   bits, (unsigned long)gray_sequence, (unsigned long)(latest_gray_us / 1000U));
-                if (send_formatted(false, line, sizeof line, length) == 0) ++gray_sequence;
+                if (send_formatted(false, line, sizeof line, length) == 0) {
+                    ++gray_sequence;
+                    last_gray_report = now;
+                    reported_gray_bits = latest_gray_bits;
+                    have_gray_report = true;
+                }
             } else {
                 /* Count the report skipped before enqueue in the existing ITX statistic. */
                 ++tx.low_dropped;
@@ -678,16 +718,6 @@ int main(void)
                         reported_low = l;
                     }
                 }
-            }
-        }
-        /* If all periodic reports lined up, wait for an available slot. */
-        if (motor_ready && (uint32_t)(now - last_motor_stats) >= 1000000U &&
-            tx.low_count < IMU_TX_LOW_SLOTS) {
-            length = snprintf(line, sizeof line, "MPIDSTAT,1,%lu,%lu,%lu,%lu\n", (unsigned long)now,
-                              (unsigned long)motor_sequence, (unsigned long)motor_frames_queued,
-                              (unsigned long)(uint32_t)(motor_sequence - motor_frames_queued));
-            if (send_formatted(false, line, sizeof line, length) == 0) {
-                last_motor_stats = now;
             }
         }
     }

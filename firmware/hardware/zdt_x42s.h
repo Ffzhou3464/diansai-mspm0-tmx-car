@@ -8,6 +8,7 @@
 #define ZDT_X42S_DEFAULT_ADDR 0x01U
 #define ZDT_X42S_CHECKSUM 0x6BU
 #define ZDT_X42S_DEFAULT_PPR 3200U
+#define ZDT_X42S_DEFAULT_BAUD 115200U /* ZDT X42S factory default 115200 bps */
 #define ZDT_X42S_DEFAULT_LIMIT_CDEG 2500 /* +-25.00 deg */
 
 typedef struct {

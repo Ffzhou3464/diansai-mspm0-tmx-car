@@ -492,6 +492,29 @@ int main(void)
     receive_line(&protocol, "MCTL,1,4,MOVE,400,25,0\n", 73000U, false);
     assert(strstr(last_reply, "MCTL,1,4,MOVE,ERR,9") == last_reply);
 
+    /* Ball balance protocol: NULL context -> MCTL_NOT_READY (5). */
+    MotorTest_Init(&protocol, capture_line, NULL, false, false, &store);
+    receive_line(&protocol, "MCTL,1,1,BALLZERO\n", 80000U, false);
+    assert(strstr(last_reply, "MCTL,1,1,BALLZERO,ERR,5") == last_reply);
+
+    /* Bind ball & stepper context and verify BALLZERO/BALLHOME/BALLEN/BALLSET/BALLPID/BALLANG. */
+    BallBalance ball;
+    ZdtX42s stepper;
+    BallBalance_Init(&ball, NULL);
+    ZdtX42s_Init(&stepper, &(ZdtX42sPort){.uart_write = NULL, .ctx = NULL}, NULL);
+    /* Provide a dummy uart_write via inline stub? Use capture_line-style: */
+    MotorTest_SetBallContext(&protocol, &ball, &stepper);
+    receive_line(&protocol, "MCTL,1,2,BALLSET,450\n", 81000U, false);
+    assert(strstr(last_reply, "MCTL,1,2,BALLSET,OK,") == last_reply);
+    assert(ball.target_mm > 44.9f && ball.target_mm < 45.1f);
+    receive_line(&protocol, "MCTL,1,3,BALLSET,1500\n", 82000U, false);
+    assert(strstr(last_reply, "MCTL,1,3,BALLSET,ERR,6") == last_reply);
+    receive_line(&protocol, "MCTL,1,4,BALLPID,120,45,1000,1000,1200,1,-1\n", 83000U, false);
+    assert(strstr(last_reply, "MCTL,1,4,BALLPID,OK,") == last_reply);
+    assert(ball.config.limit_cdeg == 1200 && ball.config.axis == 1U && ball.config.sign == -1);
+    receive_line(&protocol, "MCTL,1,5,BALLPID,120,45,1000,1000,3000,0,1\n", 84000U, false);
+    assert(strstr(last_reply, "MCTL,1,5,BALLPID,ERR,6") == last_reply);
+
     puts("motor protocol tests passed: empty lines, TRACK range/readiness, motion and sequence commands, probe actions, GETFF/SETFF, polarity persistence, running guards and STOP");
     return 0;
 }
