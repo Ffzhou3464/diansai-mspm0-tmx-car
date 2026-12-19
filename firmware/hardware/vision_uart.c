@@ -52,13 +52,14 @@ bool Vision_FeedByte(VisionUart *vis, uint8_t byte, uint32_t now_us)
         vis->buf[vis->state++] = byte;
         if (vis->state < VISION_FRAME_LEN) return false;
         vis->state = 0U;
-        uint8_t sum = (uint8_t)(vis->buf[2] + vis->buf[3] + vis->buf[4]);
-        if (sum != vis->buf[5]) {
+        uint8_t sum = (uint8_t)(vis->buf[2] + vis->buf[3] + vis->buf[4] +
+                                vis->buf[5] + vis->buf[6]);
+        if (sum != vis->buf[7]) {
             ++vis->checksum_errors;
             return false;
         }
         uint16_t raw = (uint16_t)vis->buf[2] | ((uint16_t)vis->buf[3] << 8U);
-        vis->ball_pos_mm = (int16_t)raw;
+        vis->ball_pos_01mm = (int16_t)raw;
         vis->valid = vis->buf[4] != 0U;
         vis->have_frame = true;
         vis->last_frame_us = now_us;
@@ -72,7 +73,7 @@ void Vision_GetBallState(const VisionUart *vis, uint32_t now_us, VisionBallState
     if (!out_state) return;
     memset(out_state, 0, sizeof *out_state);
     if (!vis) return;
-    out_state->ball_pos_mm = vis->ball_pos_mm;
+    out_state->ball_pos_01mm = vis->ball_pos_01mm;
     out_state->last_frame_us = vis->last_frame_us;
     out_state->frame_count = vis->frame_count;
     out_state->checksum_errors = vis->checksum_errors;

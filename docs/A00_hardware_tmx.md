@@ -56,4 +56,26 @@
 | `firmware/hardware/board_keys.h/.c` | `GPIOB` 6 颗预留独立按键 + `PB21` 备用键，单次读口 + 20 ms 消抖 + 短/长按队列 | `board-keys` |
 | `firmware/hardware/board_indicator.h/.c` | `PA24` 蜂鸣器 + `PB22` LED，非阻塞毫秒级节拍状态机 | `board-indicator` |
 | `firmware/hardware/zdt_x42s.h/.c` | `UART3` 512000 bps，使能/回零/保存零点/急停/Emm 5.0 快速位置模式、`±25°` 软限位 | `zdt-x42s` |
-| `firmware/hardware/vision_uart.h/.c` | `UART0`（可宏切 `VISION_USE_UART2`）`0xAA 0x55` 6 字节紧凑帧解析与超时失效 | `vision-uart` |
+| `firmware/hardware/vision_uart.h/.c` | `UART0`（可宏切 `VISION_USE_UART2`）`0xAA 0x55` 8 字节紧凑帧解析与超时失效 | `vision-uart` |
+
+## 7. 拓展板对外接口线序总表
+
+| 接口编号 | 对应模块 | 线序定义（天猛星侧 -> 外设侧） |
+| :--- | :--- | :--- |
+| `H1` | IMU660RB (`SPI1`) | `3V3`, `GND`, `PB9`(SCK), `PB8`(MOSI), `PB7`(MISO), `PA12`(CS) |
+| `H2` | 八路灰度 | `5V`, `GND`, `PA13`(AD0), `PA15`(AD1), `PA16`(AD2), `PA17`(OUT) |
+| `H3` | 无线串口 (`UART1`) | `3V3/5V`, `GND`, `PA8`(TX -> RXD), `PA9`(RX <- TXD) |
+| `H4` | 0.96 寸 OLED (`I2C0`) | `3V3/5V`, `GND`, `PA1`(SCL), `PA0`(SDA) |
+| `H5` | 张大头 ZDT_X42S 信号 (`UART3`) | `GND`, `PA26`(TX -> R/A/H), `PA25`(RX <- T/B/L)（TTL 串口版） |
+| `H6` | K230 视觉串口 (`UART0` / 备选 `UART2`) | `GND`, `PA10`(TX -> K230 RX/GPIO12), `PA11`(RX <- K230 TX/GPIO11)（串 330~1000 Ω 电阻） |
+| `J_CTRL` | 双路直流电机控制 | `PB19`(PWMB), `PB23`(BIN2), `PA23`(BIN1), `PA27`(STBY), `PB20`(AIN1), `PB24`(AIN2), `PA22`(PWMA) |
+| `J_ENC` | 双路正交编码器 | `PB2`(E2A), `PB3`(E2B), `PB18`(E1A), `PB6`(E1B) |
+| `J_STEP_PWR` | 12V 步进动力输入 | `12V+`(VBAT 星型直连), `GND`（并接 470~1000 uF / 25V 电解电容） |
+| `J_KEY` | 6 颗独立按键（预留） | `PB0`(KEY1), `PB1`(KEY2), `PB4`(KEY3), `PB10`(KEY4), `PB11`(KEY5), `PB12`(KEY6), `GND` |
+| `J_BUZ` | 有源蜂鸣器 | `PA24`(SIG), `GND` |
+
+## 8. 供电与接线安全说明
+
+1. **电源星型分流**：同一块 3S 12V 锂电池经总开关后星型分流——粗线直连底盘电机驱动与 ZDT_X42S（`J_STEP_PWR` 旁并接 `470~1000 uF / 25V` 电容抑制反电动势跌落）；另一路进足额 **5V / 3A~5A** 同步降压模块，同时供电给 K230（兼容一机双用推流）、天猛星核心板及八路灰度。
+2. **K230 串口电平与端口**：K230 严禁接入 5V 串口电平；天猛星与 K230 的 TX/RX 建议串联 `330~1000 Ω` 限流电阻防倒灌。K230 端需避开系统占用的 `UART0`，使用 `UART2`（`GPIO11` TX / `GPIO12` RX）。
+3. **ZDT_X42S 调试规范**：选用 **TTL 串口版**，严禁带电插拔信号线或动力线；先空载上电调参（`Ma_Limit` 设为 `1000~1500 mA`，串口波特率设为 `512000`）并验证回零/限位方向后再安装摆杆。

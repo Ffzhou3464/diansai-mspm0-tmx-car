@@ -574,7 +574,7 @@ int main(void)
                 h26.dist_mm = (int32_t)m_odom.dist_mm;
             }
             Vision_GetBallState(&vision_uart, now, &vis_ball);
-            h26.ball_meas_mm = vis_ball.ball_pos_mm;
+            h26.ball_meas_mm = (int16_t)(vis_ball.ball_pos_01mm / 10);
             h26.ball_valid = vis_ball.valid;
             Oled_RenderH26Status(&oled, &h26);
         }

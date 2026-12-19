@@ -6,11 +6,11 @@
 
 #define VISION_FRAME_HEAD0 0xAAU
 #define VISION_FRAME_HEAD1 0x55U
-#define VISION_FRAME_LEN 6U
+#define VISION_FRAME_LEN 8U
 #define VISION_DEFAULT_TIMEOUT_US 200000U
 
 typedef struct {
-    int16_t ball_pos_mm;
+    int16_t ball_pos_01mm;
     bool valid;
     bool fresh;
     uint32_t last_frame_us;
@@ -22,7 +22,7 @@ typedef struct {
     uint8_t state;
     uint8_t buf[VISION_FRAME_LEN];
     uint32_t timeout_us;
-    int16_t ball_pos_mm;
+    int16_t ball_pos_01mm;
     bool valid;
     bool have_frame;
     uint32_t last_frame_us;
