@@ -1,0 +1,261 @@
+#ifdef LINE_TRACK_HOST_TEST
+#include "../line_track.h"
+
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+
+static LineTrackState make_track_with_adaptive(float kp, float kd, float limit,
+                                               uint32_t lost_ms, bool adaptive)
+{
+    LineTrackState state;
+    const LineTrackConfig config = {
+        .kp_rpm_per_unit = kp,
+        .kd_rpm_s_per_unit = kd,
+        .max_diff_rpm = limit,
+        .speed_cms = 30.0f,
+        .lost_timeout_ms = lost_ms,
+        .adaptive = adaptive,
+    };
+    assert(LineTrack_Init(&state, &config));
+    return state;
+}
+
+static LineTrackState make_track(float kp, float kd, float limit, uint32_t lost_ms)
+{
+    return make_track_with_adaptive(kp, kd, limit, lost_ms, false);
+}
+
+static LineTrackResult update(LineTrackState *state, uint8_t bits, bool active_high)
+{
+    LineTrackResult result;
+    assert(LineTrack_Update(state, bits, active_high, 0.01f, &result));
+    return result;
+}
+
+static void test_active_high_low_weighted_position(void)
+{
+    LineTrackState high = make_track(1.0f, 0.0f, 100.0f, 600U);
+    LineTrackResult result = update(&high, 0x05U, true);
+    assert(result.active_mask == 0x05U && result.active_count == 2U);
+    assert(result.position_valid && fabsf(result.position + 2.5f) < 0.001f);
+
+    LineTrackState low = make_track(1.0f, 0.0f, 100.0f, 600U);
+    result = update(&low, 0xFAU, false);
+    assert(result.active_mask == 0x05U && result.active_count == 2U);
+    assert(result.position_valid && fabsf(result.position + 2.5f) < 0.001f);
+
+    result = update(&high, 0x80U, true);
+    assert(result.active_count == 1U && fabsf(result.position - 3.5f) < 0.001f);
+    assert(result.diff_rpm > 0.0f);
+    result = update(&low, 0x7FU, false);
+    assert(result.active_count == 1U && fabsf(result.position - 3.5f) < 0.001f);
+    assert(result.diff_rpm > 0.0f);
+}
+
+static void test_lost_line_memory_timeout_and_reacquire(void)
+{
+    LineTrackState state = make_track(1.0f, 1.0f, 100.0f, 100U);
+    LineTrackResult result = update(&state, 0x40U, true);
+    assert(result.position > 0.0f);
+    result = update(&state, 0U, true);
+    assert(result.active_count == 0U && result.diff_rpm > 0.0f && result.lost_ms == 10U);
+    for (unsigned i = 0U; i < 8U; ++i) result = update(&state, 0U, true);
+    assert(!result.lost_timeout && result.diff_rpm > 0.0f);
+    result = update(&state, 0U, true);
+    assert(result.lost_timeout && result.lost_ms == 100U);
+
+    result = update(&state, 0x10U, true);
+    assert(result.lost_ms == 0U && result.active_count == 1U);
+    assert(fabsf(result.diff_rpm - 0.5f) < 0.001f);
+}
+
+static void test_junction_debounce_straight_and_single_count(void)
+{
+    LineTrackState state = make_track(5.0f, 1.0f, 40.0f, 500U);
+    LineTrackResult result = update(&state, 0x18U, true);
+    result = update(&state, 0x3FU, true);
+    assert(result.active_count == 6U && result.junction_count == 0U);
+    assert(fabsf(result.diff_rpm) < 0.001f);
+    result = update(&state, 0x3FU, true);
+    assert(result.junction_count == 0U);
+    result = update(&state, 0x3FU, true);
+    assert(result.in_junction && result.junction_count == 1U);
+    for (unsigned i = 0U; i < 20U; ++i) result = update(&state, 0x3FU, true);
+    assert(result.junction_count == 1U && fabsf(result.diff_rpm) < 0.001f);
+
+    for (unsigned i = 0U; i < 4U; ++i) {
+        result = update(&state, 0x3CU, true);
+        assert(result.in_junction);
+    }
+    result = update(&state, 0x3CU, true);
+    assert(!result.in_junction && result.junction_count == 1U);
+}
+
+static void test_starting_on_stripe_and_five_sensor_exit_bridge(void)
+{
+    LineTrackState state = make_track(4.0f, 0.0f, 40.0f, 600U);
+    LineTrackResult result = update(&state, 0x3FU, true);
+    assert(result.in_junction && result.junction_count == 0U);
+    result = update(&state, 0x3FU, true);
+    assert(result.in_junction && result.junction_count == 0U);
+
+    for (unsigned i = 0U; i < 4U; ++i) result = update(&state, 0x0FU, true);
+    assert(result.in_junction);
+    result = update(&state, 0x1FU, true);
+    assert(result.in_junction && result.active_count == 5U);
+    assert(fabsf(result.diff_rpm) > 0.1f);
+    result = update(&state, 0x0FU, true);
+    assert(!result.in_junction);
+
+    for (unsigned i = 0U; i < 3U; ++i) result = update(&state, 0x3FU, true);
+    assert(result.in_junction && result.junction_count == 1U);
+}
+
+static void test_eight_active_channels_times_out(void)
+{
+    LineTrackState state = make_track(4.0f, 0.0f, 40.0f, 1200U);
+    LineTrackResult result;
+    for (unsigned i = 0U; i < 49U; ++i) {
+        result = update(&state, 0xFFU, true);
+        assert(!result.lost_timeout);
+    }
+    result = update(&state, 0xFFU, true);
+    assert(result.active_count == 8U && result.lost_timeout);
+}
+
+static void test_adaptive_gain_and_speed_scale(void)
+{
+    LineTrackState adaptive = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
+    LineTrackResult result = update(&adaptive, 0x80U, true);
+    assert(result.position == 3.5f && fabsf(result.speed_scale - 0.75f) < 0.001f);
+    assert(fabsf(result.diff_rpm - 19.7176f) < 0.01f);
+    result = update(&adaptive, 0x01U, true);
+    assert(result.position == -3.5f && fabsf(result.speed_scale - 0.75f) < 0.001f);
+    assert(fabsf(result.diff_rpm + 17.3656f) < 0.02f);
+    result = update(&adaptive, 0x18U, true);
+    assert(fabsf(result.position) < 0.001f && fabsf(result.speed_scale - 1.0f) < 0.001f);
+    result = update(&adaptive, 0x3FU, true);
+    assert(result.active_count == 6U && fabsf(result.speed_scale - 0.85f) < 0.001f);
+    result = update(&adaptive, 0U, true);
+    assert(result.active_count == 0U && fabsf(result.speed_scale - 0.50f) < 0.001f);
+
+    LineTrackState fixed = make_track(4.0f, 0.0f, 100.0f, 600U);
+    result = update(&fixed, 0x80U, true);
+    assert(fabsf(result.diff_rpm - 14.0f) < 0.001f);
+    assert(fabsf(result.speed_scale - 1.0f) < 0.001f);
+    result = update(&fixed, 0U, true);
+    assert(fabsf(result.speed_scale - 0.50f) < 0.001f);
+}
+
+static void test_adaptive_speed_scheduling_and_gain_bounds(void)
+{
+    LineTrackState slow = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
+    slow.config.speed_cms = 8.0f;
+    LineTrackResult result = update(&slow, 0x01U, true);
+    assert(fabsf(result.speed_scale - 0.75f) < 0.001f);
+    assert(fabsf(result.diff_rpm + 12.81644f) < 0.02f);
+
+    for (unsigned i = 0U; i < 80U; ++i) {
+        result = update(&slow, (i & 1U) ? 0x01U : 0x80U, true);
+        assert(slow.adaptive_gain >= 0.65f && slow.adaptive_gain <= 1.35f);
+    }
+
+    LineTrackState invalid = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
+    invalid.config.speed_cms = 2.0f;
+    LineTrackState rejected;
+    const LineTrackConfig config = invalid.config;
+    assert(!LineTrack_Init(&rejected, &config));
+}
+
+
+static void test_reacquisition_is_not_an_oscillation(void)
+{
+    const uint8_t gaps[] = {0x00U, 0x3FU};
+    for (unsigned i = 0; i < sizeof gaps / sizeof gaps[0]; ++i) {
+        LineTrackState state = make_track_with_adaptive(4.0f, 1.0f, 100.0f, 600U, true);
+        update(&state, 0x80U, true);
+        update(&state, gaps[i], true);
+        update(&state, 0x01U, true);
+        assert(state.oscillation_level == 0.0f && state.filtered_d_pos == 0.0f);
+        update(&state, 0x80U, true);
+        assert(state.oscillation_level > 0.0f);
+    }
+}
+
+static void test_gyro_damping_reduces_diff(void)
+{
+    LineTrackConfig cfg = {
+        .kp_rpm_per_unit = 12.0f,
+        .kd_rpm_s_per_unit = 1.0f,
+        .max_diff_rpm = 60.0f,
+        .speed_cms = 25.0f,
+        .lost_timeout_ms = 500U,
+        .adaptive = true,
+    };
+    LineTrackState st_no_gyro, st_with_gyro;
+    LineTrackResult r_no, r_yes;
+    assert(LineTrack_Init(&st_no_gyro, &cfg));
+    assert(LineTrack_Init(&st_with_gyro, &cfg));
+    assert(LineTrack_UpdateWithGyro(&st_no_gyro, 0x40U, true, 0.01f, 0.0f, false, &r_no));
+    assert(LineTrack_UpdateWithGyro(&st_with_gyro, 0x40U, true, 0.01f, 80.0f, true, &r_yes));
+    assert(r_yes.diff_rpm < r_no.diff_rpm);
+}
+
+static void test_stable_curve_adaptive_gain_and_smooth_speed_scale(void)
+{
+    LineTrackState state = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
+    LineTrackResult prev = update(&state, 0x18U, true);
+    for (unsigned i = 0U; i < 60U; ++i) {
+        LineTrackResult curr = update(&state, 0x80U, true);
+        if (i >= 2U) {
+            /* 持续同侧偏置进入稳定弯道后，speed_scale 每次变化平滑无大阶跃。 */
+            assert(fabsf(curr.speed_scale - prev.speed_scale) <= 0.02f);
+        }
+        prev = curr;
+    }
+    assert(state.curve_bias_s > 0.15f);
+    assert(state.adaptive_gain > 1.35f && state.adaptive_gain <= 1.50f);
+}
+
+static void test_l_corner_detection_and_junction_isolation(void)
+{
+    /* 右半排 >=3 路且最左两路全灭，连续 >=15ms 输出右直角 (+1)。 */
+    LineTrackState right_st = make_track(4.0f, 0.0f, 100.0f, 600U);
+    LineTrackResult r = update(&right_st, 0x70U, true);
+    assert(r.corner_dir == 0);
+    r = update(&right_st, 0x70U, true);
+    assert(r.corner_dir == 1);
+
+    /* 左半排 >=3 路且最右两路全灭，连续 >=15ms 输出左直角 (-1)。 */
+    LineTrackState left_st = make_track(4.0f, 0.0f, 100.0f, 600U);
+    r = update(&left_st, 0x0EU, true);
+    assert(r.corner_dir == 0);
+    r = update(&left_st, 0x0EU, true);
+    assert(r.corner_dir == -1);
+
+    /* >=6 路十字路口不得误报为直角。 */
+    LineTrackState cross_st = make_track(4.0f, 0.0f, 100.0f, 600U);
+    for (unsigned i = 0U; i < 5U; ++i) {
+        r = update(&cross_st, 0x3FU, true);
+        assert(r.corner_dir == 0);
+    }
+}
+
+int main(void)
+{
+    test_active_high_low_weighted_position();
+    test_lost_line_memory_timeout_and_reacquire();
+    test_junction_debounce_straight_and_single_count();
+    test_starting_on_stripe_and_five_sensor_exit_bridge();
+    test_eight_active_channels_times_out();
+    test_adaptive_gain_and_speed_scale();
+    test_adaptive_speed_scheduling_and_gain_bounds();
+    test_gyro_damping_reduces_diff();
+    test_reacquisition_is_not_an_oscillation();
+    test_stable_curve_adaptive_gain_and_smooth_speed_scale();
+    test_l_corner_detection_and_junction_isolation();
+    puts("line track host tests passed");
+    return 0;
+}
+#endif

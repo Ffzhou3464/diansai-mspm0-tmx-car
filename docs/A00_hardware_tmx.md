@@ -47,3 +47,13 @@
 - `PA19` / `PA20`：SWD 调试接口（SWDIO / SWCLK）
 - `PA21`：内部测试脚
 - `PB14` ~ `PB17`：预留避让（其中 `PB17` 为视觉备用 `UART2` 候选脚）
+
+## 6. 驱动模块与离线测试说明
+
+| 模块文件 | 对应外设与核心能力 | 离线测试 |
+| :--- | :--- | :--- |
+| `firmware/hardware/oled_ssd1306.h/.c` | `I2C0` 400 kHz、8×128 显存、10 Hz 分页非阻塞刷新、NACK/超时自动跳过 | 宿主编译与状态机验证 |
+| `firmware/hardware/board_keys.h/.c` | `GPIOB` 6 颗预留独立按键 + `PB21` 备用键，单次读口 + 20 ms 消抖 + 短/长按队列 | `board-keys` |
+| `firmware/hardware/board_indicator.h/.c` | `PA24` 蜂鸣器 + `PB22` LED，非阻塞毫秒级节拍状态机 | `board-indicator` |
+| `firmware/hardware/zdt_x42s.h/.c` | `UART3` 512000 bps，使能/回零/保存零点/急停/Emm 5.0 快速位置模式、`±25°` 软限位 | `zdt-x42s` |
+| `firmware/hardware/vision_uart.h/.c` | `UART0`（可宏切 `VISION_USE_UART2`）`0xAA 0x55` 6 字节紧凑帧解析与超时失效 | `vision-uart` |

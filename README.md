@@ -25,5 +25,9 @@
 
 ## 当前状态
 
-- **阶段**：规划阶段
-- **进度**：已完成天猛星 LQFP-64 IO 分配规划与文档建档；暂未编写硬件 C 桩代码，待实物到位核对排针后建立 CCS 工程。
+- **阶段**：固件骨架与外设驱动已就绪（待实物核对排针后真机联调）
+- **工程目录**：[firmware/](firmware/)
+  - 主程序与 SysConfig：`firmware/empty.c`、`firmware/empty.syscfg`（`LQFP-64(PM)`，80 MHz 主频）
+  - 底盘与姿态：`firmware/hardware/motor.c`（`BIN2` 迁至 `PB23`）、`encoder.c`、`motion.c`、`line_track.c`、`motor_store.c`、`grayscale/`、`IMU660RB/`
+  - 新增天猛星外设驱动：`oled_ssd1306.h/.c`、`board_keys.h/.c`、`board_indicator.h/.c`、`zdt_x42s.h/.c`、`vision_uart.h/.c`
+- **离线验证**：`firmware/hardware/IMU660RB/tools/run_offline_tests.ps1`（14 组主机 C 单元测试，`-Wall -Wextra -Wshadow -Werror`）
