@@ -1,8 +1,4 @@
 # Code Composer Studio (CCS) & TI ARM Clang
-.ccsproject
-.cproject
-.project
-.settings/
 .launches/
 Debug/
 Release/
