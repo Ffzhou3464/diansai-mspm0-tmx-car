@@ -1,0 +1,42 @@
+# Code Composer Studio (CCS) & TI ARM Clang
+.ccsproject
+.cproject
+.project
+.settings/
+.launches/
+Debug/
+Release/
+*.out
+*.map
+*.bin
+*.hex
+*.elf
+*.obj
+*.o
+*.d
+*.pp
+*.lst
+*.asm
+*.tmp
+syscfg_c.rov.xs
+ti_msp_dl_config.c
+ti_msp_dl_config.h
+Event.dot
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+
+# Logs & temporary files
+*.log
+*.bak
+*.swp
+*~
+.DS_Store
+Thumbs.db
+scratch/
+logs/
