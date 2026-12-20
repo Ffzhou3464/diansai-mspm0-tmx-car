@@ -6,6 +6,24 @@
 static uint8_t g_tx[64];
 static size_t g_tx_len;
 
+static uint32_t g_mock_now_us;
+static uint32_t g_last_delay_us;
+static unsigned g_delay_calls;
+
+static uint32_t mock_now_us(void *ctx)
+{
+    (void)ctx;
+    return g_mock_now_us;
+}
+
+static void mock_delay_us(void *ctx, uint32_t us)
+{
+    (void)ctx;
+    g_last_delay_us = us;
+    ++g_delay_calls;
+    g_mock_now_us += us;
+}
+
 static bool mock_uart_write(void *ctx, const uint8_t *data, size_t len)
 {
     (void)ctx;
@@ -54,6 +72,27 @@ int main(void)
     assert(dev.last_target_cdeg == -1000);
     assert(dev.last_pulses == -89);
     assert(g_tx_len == 7U && g_tx[1] == 0xFCU && g_tx[6] == 0x6BU);
+
+    /* Inter-frame gap test: <2 ms delays only remaining delta; >=20 ms skips delay. */
+    g_mock_now_us = 10000U;
+    g_last_delay_us = 0U;
+    g_delay_calls = 0U;
+    ZdtX42s timed_dev;
+    ZdtX42sPort timed_port = {
+        .uart_write = mock_uart_write,
+        .delay_us = mock_delay_us,
+        .now_us = mock_now_us,
+        .ctx = NULL,
+    };
+    ZdtX42s_Init(&timed_dev, &timed_port, NULL);
+    assert(ZdtX42s_FastPosMoveCdeg(&timed_dev, 100));
+    assert(g_delay_calls == 0U);
+    g_mock_now_us = 10500U; /* elapsed = 500 us < 2000 us -> wait 1500 us */
+    assert(ZdtX42s_FastPosMoveCdeg(&timed_dev, 200));
+    assert(g_delay_calls == 1U && g_last_delay_us == 1500U);
+    g_mock_now_us += 20000U; /* elapsed = 20000 us >= 2000 us -> zero wait */
+    assert(ZdtX42s_FastPosMoveCdeg(&timed_dev, 300));
+    assert(g_delay_calls == 1U);
 
     printf("test_zdt_x42s PASS\n");
     return 0;

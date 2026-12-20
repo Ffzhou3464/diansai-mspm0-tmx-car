@@ -9,10 +9,20 @@ static bool send_frame(ZdtX42s *dev, const uint8_t *frame, size_t len)
 {
     if (!dev || !dev->port.uart_write || !frame || len == 0U) return false;
     if (dev->has_sent_frame && dev->port.delay_us) {
-        dev->port.delay_us(dev->port.ctx, ZDT_X42S_MIN_FRAME_GAP_US);
+        if (dev->port.now_us) {
+            uint32_t elapsed = (uint32_t)(dev->port.now_us(dev->port.ctx) - dev->last_tx_us);
+            if (elapsed < ZDT_X42S_MIN_FRAME_GAP_US) {
+                dev->port.delay_us(dev->port.ctx, ZDT_X42S_MIN_FRAME_GAP_US - elapsed);
+            }
+        } else {
+            dev->port.delay_us(dev->port.ctx, ZDT_X42S_MIN_FRAME_GAP_US);
+        }
     }
     if (dev->port.uart_write(dev->port.ctx, frame, len)) {
         dev->has_sent_frame = true;
+        if (dev->port.now_us) {
+            dev->last_tx_us = dev->port.now_us(dev->port.ctx);
+        }
         ++dev->tx_ok;
         return true;
     }
@@ -184,6 +194,6 @@ ZdtX42sPort ZdtX42s_Mspm0Port(void)
     DL_UART_Main_setBaudRateDivisor(UART3, 43U, 26U);
     DL_UART_Main_enableFIFOs(UART3);
     DL_UART_Main_enable(UART3);
-    return (ZdtX42sPort){.uart_write = mspm0_uart3_write, .delay_us = mspm0_delay_us, .ctx = NULL};
+    return (ZdtX42sPort){.uart_write = mspm0_uart3_write, .delay_us = mspm0_delay_us, .now_us = NULL, .ctx = NULL};
 }
 #endif

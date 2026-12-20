@@ -15,6 +15,7 @@
 typedef struct {
     bool (*uart_write)(void *ctx, const uint8_t *data, size_t len);
     void (*delay_us)(void *ctx, uint32_t us);
+    uint32_t (*now_us)(void *ctx);
     void *ctx;
 } ZdtX42sPort;
 
@@ -35,6 +36,7 @@ typedef struct {
     int32_t last_pulses;
     uint32_t tx_ok;
     uint32_t tx_err;
+    uint32_t last_tx_us;
     bool has_sent_frame;
 } ZdtX42s;
 

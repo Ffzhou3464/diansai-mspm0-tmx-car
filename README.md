@@ -30,5 +30,5 @@
   - 主程序与 SysConfig：`firmware/empty.c`、`firmware/empty.syscfg`（`LQFP-64(PM)`，80 MHz 主频）
   - 底盘与姿态：`firmware/hardware/motor.c`（`BIN2` 迁至 `PB23`）、`encoder.c`、`motion.c`、`line_track.c`、`motor_store.c`、`grayscale/`、`IMU660RB/`
   - 新增天猛星外设驱动：`oled_ssd1306.h/.c`、`board_keys.h/.c`、`board_indicator.h/.c`、`zdt_x42s.h/.c`、`vision_uart.h/.c`
-- **离线验证**：`firmware/hardware/IMU660RB/tools/run_offline_tests.ps1`（14 组主机 C 单元测试，`-Wall -Wextra -Wshadow -Werror`）
+- **离线验证**：`firmware/hardware/IMU660RB/tools/run_offline_tests.ps1`（15 组主机 C 单元测试，`-Wall -Wextra -Wshadow -Werror`）
 - **上位机联调**：与地猛星基线共用 `TraceLine.exe` 上位机（UART1 `460800 8N1`，MCTL v1 / MPID v1 / IMU_CAL_V1 协议完全兼容）。

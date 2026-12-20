@@ -35,9 +35,8 @@ void Motor_Stop(void)
     ++motor_test_stop_calls;
 }
 #else
-/* 地猛星核心板丝印对应拓展板 J1/J2 排母，也可从等网的 J3/J4 引出。
- * J_CTRL-1..7 依次接 B19/A02/A23/A27/B20/B24/A22。
- * 走 IO 扩展排针时依次接 J3-12/J3-15/J4-6/J4-2/J3-13/J3-14/J4-7。 */
+/* 天猛星核心板电机驱动线序：
+ * J_CTRL-1..7 依次接 PB19/PB23/PA23/PA27/PB20/PB24/PA22（BIN2 已迁至 PB23）。 */
 const MotorConfig Motor_BoardConfig = {
     .pwma = {TIMG6, DL_TIMER_CC_1_INDEX, IOMUX_PINCM47, IOMUX_PINCM47_PF_TIMG6_CCP1, CPUCLK_FREQ},
     .ain1 = {GPIOB, DL_GPIO_PIN_20, IOMUX_PINCM48},

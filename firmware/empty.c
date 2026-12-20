@@ -216,6 +216,12 @@ static uint32_t micros(void)
     remaining_ticks %= CPUCLK_FREQ / 1000000U;
     return time_us;
 }
+static uint32_t zdt_now_us(void *ctx)
+{
+    (void)ctx;
+    return micros();
+}
+
 static void delay_ms(uint32_t ms)
 {
     while (ms--) delay_cycles(CPUCLK_FREQ / 1000U);
@@ -545,6 +551,7 @@ int main(void)
         BoardIndicatorPort ind_port = BoardIndicator_Mspm0Port();
         BoardIndicator_Init(&board_indicator, &ind_port, boot_now / 1000U);
         ZdtX42sPort zdt_port = ZdtX42s_Mspm0Port();
+        zdt_port.now_us = zdt_now_us;
         ZdtX42s_Init(&stepper_x42s, &zdt_port, NULL);
         BallBalance_Init(&ball_balance, NULL);
         MotorTest_SetBallContext(&motor_protocol, &ball_balance, &stepper_x42s);
