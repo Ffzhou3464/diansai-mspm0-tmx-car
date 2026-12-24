@@ -7,6 +7,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vision_core import (  # noqa: E402
     BeamCalibrator,
     BallTracker,
+    compute_adaptive_gray_threshold,
+    load_beam_calibration,
     pack_ball_frame,
     select_steel_ball_candidate,
 )
@@ -75,3 +77,41 @@ def test_ball_tracker_jump_and_lost_hold():
     assert tracker.update(None)[1]
     pos, valid = tracker.update(None)
     assert not valid and pos == 0.0
+
+
+def test_adaptive_gray_threshold_bounds():
+    assert compute_adaptive_gray_threshold(30) == 115
+    assert compute_adaptive_gray_threshold(90) == 145
+    assert compute_adaptive_gray_threshold(200) == 220
+
+
+def test_load_beam_calibration_valid_and_fallback(tmp_path):
+    defaults = {
+        "roi": (0, 60, 320, 120),
+        "p_left": (20, 120),
+        "p_center": (160, 120),
+        "p_right": (300, 120),
+        "half_len_mm": 125.0,
+        "gray_low": 130,
+    }
+    # Missing file falls back cleanly
+    assert load_beam_calibration(str(tmp_path / "missing.json"), defaults) == defaults
+
+    # Corrupt JSON falls back cleanly
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not-json", encoding="utf-8")
+    assert load_beam_calibration(str(bad), defaults) == defaults
+
+    # Valid JSON overrides provided fields while rejecting out-of-range ones
+    good = tmp_path / "beam_cal.json"
+    good.write_text(
+        '{"roi":[10,50,300,110],"p_left":[15,105],"p_center":[162,106],'
+        '"p_right":[305,107],"half_len_mm":125.0,"gray_low":145}',
+        encoding="utf-8",
+    )
+    loaded = load_beam_calibration(str(good), defaults)
+    assert loaded["roi"] == (10, 50, 300, 110)
+    assert loaded["p_left"] == (15, 105)
+    assert loaded["p_center"] == (162, 106)
+    assert loaded["p_right"] == (305, 107)
+    assert loaded["gray_low"] == 145

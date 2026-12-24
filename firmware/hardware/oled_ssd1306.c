@@ -225,19 +225,22 @@ void Oled_Poll(OledState *oled, uint32_t now_us)
         return;
     }
 
-    uint8_t chunk = oled->current_chunk;
-    if (chunk == 0U) {
-        if (!write_cmd(oled, (uint8_t)(0xB0U | page)) ||
-            !write_cmd(oled, 0x00U) ||
-            !write_cmd(oled, 0x10U)) {
+    uint8_t step = oled->current_chunk;
+    if (step == 0U) {
+        /* Batch page+column address setup into one 4-byte I2C write (~0.11 ms @ 400 kHz). */
+        const uint8_t addr_pkt[4] = {0x00U, (uint8_t)(0xB0U | page), 0x00U, 0x10U};
+        if (!oled->port.i2c_write(oled->port.ctx, OLED_ADDR_7BIT, addr_pkt, sizeof addr_pkt)) {
             oled->present = false;
             oled->current_chunk = 0U;
             oled->last_retry_us = now_us;
             ++oled->error_count;
             return;
         }
+        oled->current_chunk = 1U;
+        return;
     }
 
+    uint8_t chunk = (uint8_t)(step - 1U);
     uint8_t pkt[1U + OLED_CHUNK_BYTES];
     pkt[0] = 0x40U;
     memcpy(&pkt[1], &oled->fb[page][chunk * OLED_CHUNK_BYTES], OLED_CHUNK_BYTES);
@@ -250,7 +253,7 @@ void Oled_Poll(OledState *oled, uint32_t now_us)
     }
 
     ++oled->current_chunk;
-    if (oled->current_chunk >= OLED_CHUNKS_PER_PAGE) {
+    if (oled->current_chunk >= OLED_STEPS_PER_PAGE) {
         oled->current_chunk = 0U;
         oled->page_dirty &= (uint8_t)~(1U << page);
         oled->current_page = (uint8_t)((oled->current_page + 1U) % OLED_PAGES);
@@ -258,14 +261,27 @@ void Oled_Poll(OledState *oled, uint32_t now_us)
 }
 
 #ifndef OLED_SSD1306_HOST_TEST
-static bool wait_i2c_idle(void)
+static bool wait_i2c_ready(void)
 {
+    /* Only require bus idle before starting a new transfer; sticky ERROR from a
+     * prior NACK is cleared by hardware when startControllerTransfer runs. */
     for (uint32_t spin = 0U; spin < 40000U; ++spin) {
         uint32_t st = DL_I2C_getControllerStatus(I2C0);
-        if ((st & DL_I2C_CONTROLLER_STATUS_ERROR) != 0U) return false;
         if ((st & DL_I2C_CONTROLLER_STATUS_BUSY_BUS) == 0U &&
             (st & DL_I2C_CONTROLLER_STATUS_IDLE) != 0U) {
             return true;
+        }
+    }
+    return false;
+}
+
+static bool wait_i2c_done(void)
+{
+    for (uint32_t spin = 0U; spin < 40000U; ++spin) {
+        uint32_t st = DL_I2C_getControllerStatus(I2C0);
+        if ((st & DL_I2C_CONTROLLER_STATUS_BUSY) == 0U &&
+            (st & DL_I2C_CONTROLLER_STATUS_IDLE) != 0U) {
+            return (st & DL_I2C_CONTROLLER_STATUS_ERROR) == 0U;
         }
     }
     return false;
@@ -275,13 +291,15 @@ static bool mspm0_i2c0_write(void *ctx, uint8_t addr7, const uint8_t *data, size
 {
     (void)ctx;
     if (!data || len == 0U) return false;
-    if (!wait_i2c_idle()) {
+    if (!wait_i2c_ready()) {
         DL_I2C_flushControllerTXFIFO(I2C0);
         return false;
     }
     DL_I2C_flushControllerTXFIFO(I2C0);
     size_t sent = DL_I2C_fillControllerTXFIFO(I2C0, (uint8_t *)data, (uint16_t)len);
     DL_I2C_startControllerTransfer(I2C0, addr7, DL_I2C_CONTROLLER_DIRECTION_TX, (uint16_t)len);
+    /* Errata I2C_ERR_13: wait >= 3 I2C functional clock cycles before polling BUSY/IDLE. */
+    delay_cycles(16U);
     while (sent < len) {
         uint32_t spin = 20000U;
         while (DL_I2C_isControllerTXFIFOFull(I2C0)) {
@@ -293,7 +311,7 @@ static bool mspm0_i2c0_write(void *ctx, uint8_t addr7, const uint8_t *data, size
         }
         sent += DL_I2C_fillControllerTXFIFO(I2C0, (uint8_t *)&data[sent], (uint16_t)(len - sent));
     }
-    if (!wait_i2c_idle()) {
+    if (!wait_i2c_done()) {
         DL_I2C_flushControllerTXFIFO(I2C0);
         return false;
     }

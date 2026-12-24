@@ -33,7 +33,7 @@
 | 功能模块 | 外设 | 引脚分配 | 备注 |
 | :--- | :--- | :--- | :--- |
 | 有源蜂鸣器 | `GPIO` | `PA24` | — |
-| 状态 LED | `GPIO` | `PB22` | 复用板载用户灯 |
+| 状态 LED | `GPIO` | `PB22` | 复用板载用户灯（低电平点亮、高电平熄灭） |
 | 独立按键 KEY1~KEY6 | `GPIOB` | `PB0` (KEY1) / `PB1` (KEY2) / `PB4` (KEY3) / `PB10` (KEY4) / `PB11` (KEY5) / `PB12` (KEY6) | 功能暂留空，统一上拉输入、低电平有效 |
 | 板载备用脚 | `GPIO` | `PB21` | 留作备用 |
 
@@ -53,7 +53,7 @@
 
 | 模块文件 | 对应外设与核心能力 | 离线测试 |
 | :--- | :--- | :--- |
-| `firmware/hardware/oled_ssd1306.h/.c` | `I2C0` 400 kHz、8×128 显存、10 Hz 分页 32 字节分片非阻塞刷新（单次 `< 0.8 ms`）、NACK/超时自动跳过 | 宿主编译与状态机验证 |
+| `firmware/hardware/oled_ssd1306.h/.c` | `I2C0` 400 kHz、8×128 显存、10 Hz 分页 32 字节分片非阻塞刷新（单次 `< 0.8 ms`）、NACK/超时自动跳过与热恢复 | `oled-ssd1306` |
 | `firmware/hardware/board_keys.h/.c` | `GPIOB` 6 颗预留独立按键 + `PB21` 备用键，单次读口 + 20 ms 消抖 + 短/长按队列 | `board-keys` |
 | `firmware/hardware/board_indicator.h/.c` | `PA24` 蜂鸣器 + `PB22` LED，非阻塞毫秒级节拍状态机 | `board-indicator` |
 | `firmware/hardware/zdt_x42s.h/.c` | `UART3` 115200 bps，使能/回零/保存零点/急停/Emm 5.0 快速位置模式、默认 `±10°` 软限位、帧间 `>=2 ms` 间隔 | `zdt-x42s` |

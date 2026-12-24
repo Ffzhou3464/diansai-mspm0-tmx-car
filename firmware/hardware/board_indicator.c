@@ -106,8 +106,9 @@ static void mspm0_set_buzzer(void *ctx, bool on)
 static void mspm0_set_led(void *ctx, bool on)
 {
     (void)ctx;
-    if (on) DL_GPIO_setPins(GPIOB, DL_GPIO_PIN_22);
-    else DL_GPIO_clearPins(GPIOB, DL_GPIO_PIN_22);
+    /* Tianmengxing onboard PB22 LED is active-low (low = ON, high = OFF). */
+    if (on) DL_GPIO_clearPins(GPIOB, DL_GPIO_PIN_22);
+    else DL_GPIO_setPins(GPIOB, DL_GPIO_PIN_22);
 }
 
 BoardIndicatorPort BoardIndicator_Mspm0Port(void)
@@ -117,7 +118,7 @@ BoardIndicatorPort BoardIndicator_Mspm0Port(void)
     DL_GPIO_clearPins(GPIOA, DL_GPIO_PIN_24);
     DL_GPIO_initDigitalOutput(IOMUX_PINCM54);
     DL_GPIO_enableOutput(GPIOA, DL_GPIO_PIN_24);
-    DL_GPIO_clearPins(GPIOB, DL_GPIO_PIN_22);
+    DL_GPIO_setPins(GPIOB, DL_GPIO_PIN_22);
     DL_GPIO_initDigitalOutput(IOMUX_PINCM50);
     DL_GPIO_enableOutput(GPIOB, DL_GPIO_PIN_22);
     return (BoardIndicatorPort){

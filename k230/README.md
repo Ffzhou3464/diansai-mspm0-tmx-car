@@ -8,8 +8,8 @@
 
 ## 2. 25 cm 摆杆三点标定与防反光
 1. 将摆杆表面及背景贴覆哑光黑胶带，降低强反光干扰。
-2. 固定摄像头与摆杆相对位置后，在 `k230/main.py` 顶部设置 `ROI` 与三点像素坐标 `P_LEFT`（-125 mm）、`P_CENTER`（0 mm）、`P_RIGHT`（+125 mm）。
-3. 锁死曝光与白平衡，确认 `DEBUG_DISPLAY = True` 下投影坐标与实际刻度一致后再关闭显示以提升帧率。
+2. 固定摄像头与摆杆相对位置后，可在 `/sdcard/beam_cal.json` 中配置 `roi`、`p_left`（-125 mm）、`p_center`（0 mm）、`p_right`（+125 mm）、`half_len_mm`、`gray_low`（无需修改 `main.py`；文件不存在时自动回退脚本默认值）。
+3. `AUTO_GRAY_THRESHOLD = True` 时每 10 帧按 ROI 背景中位数亮度自动微调亮钢球检测下界阈值；调试阶段可设 `DEBUG_DISPLAY = True` 在 LCD 上叠加查看 ROI、摆杆标定线和检测球心。
 
 ## 3. 采图与切换 YOLO
 1. 运行 `k230/capture_dataset.py` 定时保存 320x240 实车图片至 `/sdcard/steel_ball_ds/`。

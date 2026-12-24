@@ -222,6 +222,58 @@ static void test_chassis_tilt_isolation(void)
     assert(cmd == 700);
 }
 
+static void test_fine_band_integral_eliminates_steady_error(void)
+{
+    BallBalance bb;
+    BallBalance_Init(&bb, NULL);
+    BallBalance_SetEnabled(&bb, true);
+    assert(bb.config.ki > 0.0f);
+
+    /* Constant small steady-state offset (+15 mm within fine band <= 40 mm). */
+    BallBalanceInput in = {
+        .pos_mm = 15.0f,
+        .vis_valid = true,
+        .vis_is_new_frame = true,
+        .vis_dt_s = 0.02f,
+        .dt_s = 0.02f,
+    };
+    int32_t first = BallBalance_Step(&bb, &in);
+    int32_t last = first;
+    for (int i = 0; i < 100; ++i) {
+        last = BallBalance_Step(&bb, &in);
+    }
+    /* Negative integral accumulates to push ball back toward 0, bounded by +-2 deg. */
+    assert(bb.integral_deg < -0.3f && bb.integral_deg >= -BALL_BALANCE_INTEGRAL_LIMIT_DEG);
+    assert(last < first);
+
+    /* Losing vision resets integral cleanly. */
+    in.vis_valid = false;
+    (void)BallBalance_Step(&bb, &in);
+    assert(fabsf(bb.integral_deg) < 1e-6f);
+}
+
+static void test_imu_linear_accel_feedforward_fusion(void)
+{
+    BallBalance bb;
+    BallBalance_Init(&bb, NULL);
+    BallBalance_SetEnabled(&bb, true);
+
+    /* Even on the first frame (encoder speed still 0), IMU linear accel triggers feedforward. */
+    BallBalanceInput in = {
+        .pos_mm = 0.0f,
+        .vis_valid = true,
+        .speed_cms = 0.0f,
+        .imu_valid = true,
+        .accel_x_mps2 = 2.0f,
+        .has_linear_accel = true,
+        .dt_s = 0.01f,
+    };
+    int32_t cmd = BallBalance_Step(&bb, &in);
+    /* 0.70 * 2.0 = 1.4 m/s^2 -> atan2(1.4, 9.80665) ~ +8.12 deg -> ~+812 cdeg */
+    assert(bb.last_theta_ff_deg > 7.5f && bb.last_theta_ff_deg < 8.8f);
+    assert(cmd > 750 && cmd < 880);
+}
+
 int main(void)
 {
     test_defaults_and_enable_safety();
@@ -232,6 +284,8 @@ int main(void)
     test_chassis_tilt_isolation();
     test_camera_and_actuator_polarity_decoupled();
     test_visual_new_frame_velocity_dt();
+    test_fine_band_integral_eliminates_steady_error();
+    test_imu_linear_accel_feedforward_fusion();
     puts("test_ball_balance PASS");
     return 0;
 }

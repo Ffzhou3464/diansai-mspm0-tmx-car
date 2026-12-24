@@ -1,6 +1,7 @@
 #include "motor_test_protocol.h"
 #include "hardware/motor.h"
 #include "hardware/motion.h"
+#include "hardware/line_track.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -19,6 +20,7 @@ typedef enum {
     GETSPEED, PROBEDZ, STEPID, PROBETURN, ODOMRESET, MOVE, TURN, TRACK,
     SEQCLEAR, SEQADD, SEQSTART, GETFF, SETFF,
     BALLZERO, BALLHOME, BALLEN, BALLSET, BALLPID, BALLANG,
+    GETTRKGYRO, SETTRKGYRO,
 } MotorTestAction;
 
 static const char *const actions[] = {
@@ -26,6 +28,7 @@ static const char *const actions[] = {
     "GETDZ", "SETDZ", "SAVE", "GETSTORE", "GETSPEED", "PROBEDZ", "STEPID", "PROBETURN",
     "ODOMRESET", "MOVE", "TURN", "TRACK", "SEQCLEAR", "SEQADD", "SEQSTART", "GETFF", "SETFF",
     "BALLZERO", "BALLHOME", "BALLEN", "BALLSET", "BALLPID", "BALLANG",
+    "GETTRKGYRO", "SETTRKGYRO",
 };
 
 static bool number(const char *text, uint32_t *value)
@@ -309,7 +312,7 @@ static MotorTestError speed_reply(MotorTestProtocol *p, uint32_t id, uint32_t no
 }
 
 static MotorTestError ball_command(MotorTestProtocol *p, MotorTestAction action,
-                                    const char *const *fields)
+                                    const char *const *fields, unsigned count)
 {
     if (!p->ball || !p->stepper) return MCTL_NOT_READY;
     if (action == BALLZERO) {
@@ -332,7 +335,9 @@ static MotorTestError ball_command(MotorTestProtocol *p, MotorTestAction action,
             (void)ZdtX42s_FastPosMoveCdeg(p->stepper, 0);
         } else {
             BallBalance_SetEnabled(p->ball, false);
-            (void)ZdtX42s_FastPosMoveCdeg(p->stepper, 0);
+            if (p->stepper->enabled && p->stepper->fast_pos_inited) {
+                (void)ZdtX42s_FastPosMoveCdeg(p->stepper, 0);
+            }
         }
         return 0;
     }
@@ -345,26 +350,34 @@ static MotorTestError ball_command(MotorTestProtocol *p, MotorTestAction action,
     if (action == BALLPID) {
         uint32_t kp_m, kd_m, kff_m, ktilt_m, limit_cdeg, axis;
         int32_t sign = 0;
+        int32_t cam_sign = p->ball->config.cam_sign;
         if (!number(fields[4], &kp_m) || !number(fields[5], &kd_m) ||
             !number(fields[6], &kff_m) || !number(fields[7], &ktilt_m) ||
             !number(fields[8], &limit_cdeg) || !number(fields[9], &axis) ||
             !signed_integer(fields[10], &sign)) {
             return MCTL_BAD_FORMAT;
         }
+        if (count == 12U && !signed_integer(fields[11], &cam_sign)) {
+            return MCTL_BAD_FORMAT;
+        }
         if (limit_cdeg < 100U || limit_cdeg > 2500U || axis > 1U ||
-            (sign != 1 && sign != -1)) {
+            (sign != 1 && sign != -1) || (cam_sign != 1 && cam_sign != -1)) {
             return MCTL_RANGE;
         }
         const BallBalanceConfig cfg = {
             .kp = (float)kp_m / 1000.0f,
+            .ki = p->ball->config.ki,
             .kd = (float)kd_m / 1000.0f,
             .k_ff = (float)kff_m / 1000.0f,
             .k_tilt = (float)ktilt_m / 1000.0f,
             .limit_cdeg = (int32_t)limit_cdeg,
             .axis = (uint8_t)axis,
             .sign = (int8_t)sign,
+            .cam_sign = (int8_t)cam_sign,
         };
-        return BallBalance_SetConfig(p->ball, &cfg) ? 0 : MCTL_RANGE;
+        if (!BallBalance_SetConfig(p->ball, &cfg)) return MCTL_RANGE;
+        (void)ZdtX42s_SetLimitCdeg(p->stepper, -(int32_t)limit_cdeg, (int32_t)limit_cdeg);
+        return 0;
     }
     if (action == BALLANG) {
         if (p->ball->enabled) return MCTL_RUNNING;
@@ -435,9 +448,24 @@ static MotorTestError execute(MotorTestProtocol *p, uint32_t id, MotorTestAction
     if (action == GETFF || action == SETFF) {
         return feedforward_command(p, id, now_us, action, fields);
     }
+    if (action == GETTRKGYRO || action == SETTRKGYRO) {
+        if (action == SETTRKGYRO) {
+            uint32_t kd_m = 0U;
+            if (!number(fields[4], &kd_m)) return MCTL_BAD_FORMAT;
+            if (kd_m > 1000U) return MCTL_RANGE;
+            MotorSpeedState trk_state;
+            if (!Motor_SpeedReadState(now_us, &trk_state)) return MCTL_NOT_READY;
+            if (trk_state.running || Motion_IsRunning()) return MCTL_RUNNING;
+            LineTrack_SetGyroKd((float)kd_m / 1000.0f);
+        }
+        long cur_kd_m = scaled(LineTrack_GetGyroKd(), 1000.0f);
+        (void)snprintf(p->last_reply, sizeof p->last_reply,
+                       "MCTL,1,%lu,%s,OK,%ld\n", (unsigned long)id, actions[action], cur_kd_m);
+        return 0;
+    }
     if (action == BALLZERO || action == BALLHOME || action == BALLEN ||
         action == BALLSET || action == BALLPID || action == BALLANG) {
-        MotorTestError ball_err = ball_command(p, action, fields);
+        MotorTestError ball_err = ball_command(p, action, fields, count);
         if (ball_err) return ball_err;
         state_reply(p->last_reply, sizeof p->last_reply, id, action, now_us);
         return 0;
@@ -612,7 +640,7 @@ static void command(MotorTestProtocol *p, uint32_t now_us, bool imu_busy, bool r
     if (action == SETFF) expected = 6U;
     if (action == SETENC || action == SETDZ) expected = 8U;
     if (action == TRACK) expected = 10U;
-    if (action == BALLEN || action == BALLSET || action == BALLANG) expected = 5U;
+    if (action == BALLEN || action == BALLSET || action == BALLANG || action == SETTRKGYRO) expected = 5U;
     if (action == BALLPID) expected = 11U;
     if (action == SEQADD) {
         if (count > 4U && strcmp(fields[4], "TRACK") == 0) expected = 11U;
@@ -624,6 +652,7 @@ static void command(MotorTestProtocol *p, uint32_t now_us, bool imu_busy, bool r
     bool valid_shape = !extra && (count == expected ||
                                  (action == MOVE && count == 7U) ||
                                  (action == TRACK && count == 11U) ||
+                                 (action == BALLPID && count == 12U) ||
                                  (action == SEQADD && expected == 11U && count == 12U));
     /* STOP remains effective even if its ID is stale or the reply queue is full. */
     if (action == STOP && valid_shape) {

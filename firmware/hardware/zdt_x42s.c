@@ -49,6 +49,16 @@ void ZdtX42s_Init(ZdtX42s *dev, const ZdtX42sPort *port, const ZdtX42sConfig *co
     if (dev->config.pulses_per_rev == 0U) dev->config.pulses_per_rev = ZDT_X42S_DEFAULT_PPR;
 }
 
+bool ZdtX42s_SetLimitCdeg(ZdtX42s *dev, int32_t min_cdeg, int32_t max_cdeg)
+{
+    if (!dev || min_cdeg >= max_cdeg || min_cdeg < -2500 || max_cdeg > 2500) {
+        return false;
+    }
+    dev->config.min_cdeg = min_cdeg;
+    dev->config.max_cdeg = max_cdeg;
+    return true;
+}
+
 int32_t ZdtX42s_ClampCdeg(const ZdtX42s *dev, int32_t angle_cdeg, bool *clamped)
 {
     bool was_clamped = false;
@@ -104,7 +114,11 @@ bool ZdtX42s_EmergencyStop(ZdtX42s *dev)
 {
     if (!dev) return false;
     const uint8_t frame[5] = {dev->config.addr, 0xFEU, 0x98U, 0x00U, ZDT_X42S_CHECKSUM};
-    return send_frame(dev, frame, sizeof frame);
+    bool ok = send_frame(dev, frame, sizeof frame);
+    if (ok) {
+        dev->fast_pos_inited = false;
+    }
+    return ok;
 }
 
 bool ZdtX42s_FastPosInit(ZdtX42s *dev, uint16_t speed_rpm, uint8_t acc, bool absolute)
@@ -147,6 +161,20 @@ bool ZdtX42s_FastPosMoveCdeg(ZdtX42s *dev, int32_t angle_cdeg)
     return send_frame(dev, frame, sizeof frame);
 }
 
+bool ZdtX42s_FastPosMoveCdegIfChanged(ZdtX42s *dev, int32_t angle_cdeg)
+{
+    if (!dev) return false;
+    bool clamped = false;
+    int32_t safe_cdeg = ZdtX42s_ClampCdeg(dev, angle_cdeg, &clamped);
+    int32_t pulses = ZdtX42s_CdegToPulses(dev, safe_cdeg);
+    if (dev->has_sent_frame && dev->fast_pos_inited && pulses == dev->last_pulses) {
+        dev->last_clamped = clamped;
+        dev->last_target_cdeg = safe_cdeg;
+        return true;
+    }
+    return ZdtX42s_FastPosMoveCdeg(dev, angle_cdeg);
+}
+
 #ifndef ZDT_X42S_HOST_TEST
 static void mspm0_delay_us(void *ctx, uint32_t us)
 {
@@ -158,7 +186,9 @@ static bool mspm0_uart3_write(void *ctx, const uint8_t *data, size_t len)
 {
     (void)ctx;
     for (size_t i = 0U; i < len; ++i) {
-        uint32_t spin = 2000U;
+        /* 115200 bps takes ~86.8 us/byte (~6944 cycles @ 80 MHz); 4-byte TX FIFO
+         * needs generous bounded wait when sending 6..8-byte control frames. */
+        uint32_t spin = 30000U;
         while (DL_UART_Main_isTXFIFOFull(UART3)) {
             if (--spin == 0U) return false;
         }

@@ -13,6 +13,6 @@
 - 验收口径：离线测试通过不等同于实车动作验收，汇报时必须区分两者。
 
 ## 校验命令（仓库根目录，PowerShell）
-- 离线 C 测试（15 组）：`powershell -ExecutionPolicy Bypass -File .\firmware\hardware\IMU660RB\tools\run_offline_tests.ps1`
+- 离线 C 测试（16 组）：`powershell -ExecutionPolicy Bypass -File .\firmware\hardware\IMU660RB\tools\run_offline_tests.ps1`
 - K230 pytest：`python -m pytest .\k230\tests -q`
 - 固件构建（需 TI 工具链 env）：`powershell -ExecutionPolicy Bypass -File .\firmware\hardware\IMU660RB\tools\build_firmware.ps1`

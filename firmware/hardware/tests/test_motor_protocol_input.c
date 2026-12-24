@@ -526,21 +526,47 @@ int main(void)
     assert(strstr(last_reply, "MCTL,1,3,BALLSET,ERR,6") == last_reply);
     receive_line(&protocol, "MCTL,1,4,BALLPID,120,45,1000,1000,1200,1,-1\n", 83000U, false);
     assert(strstr(last_reply, "MCTL,1,4,BALLPID,OK,") == last_reply);
-    assert(ball.config.limit_cdeg == 1200 && ball.config.axis == 1U && ball.config.sign == -1);
-    receive_line(&protocol, "MCTL,1,5,BALLPID,120,45,1000,1000,3000,0,1\n", 84000U, false);
-    assert(strstr(last_reply, "MCTL,1,5,BALLPID,ERR,6") == last_reply);
-    receive_line(&protocol, "MCTL,1,6,BALLEN,1\n", 85000U, false);
+    assert(ball.config.limit_cdeg == 1200 && ball.config.axis == 1U &&
+           ball.config.sign == -1 && ball.config.cam_sign == 1 &&
+           ball.config.ki > 0.0f);
+    assert(stepper.config.min_cdeg == -1200 && stepper.config.max_cdeg == 1200);
+    /* Optional 12th field sets cam_sign; subsequent 11-field BALLPID preserves it. */
+    receive_line(&protocol, "MCTL,1,5,BALLPID,120,45,1000,1000,1500,0,1,-1\n", 83500U, false);
+    assert(strstr(last_reply, "MCTL,1,5,BALLPID,OK,") == last_reply);
+    assert(ball.config.cam_sign == -1 && stepper.config.max_cdeg == 1500);
+    receive_line(&protocol, "MCTL,1,6,BALLPID,120,45,1000,1000,1200,1,-1\n", 83800U, false);
+    assert(strstr(last_reply, "MCTL,1,6,BALLPID,OK,") == last_reply);
+    assert(ball.config.cam_sign == -1 && stepper.config.max_cdeg == 1200);
+    receive_line(&protocol, "MCTL,1,7,BALLPID,120,45,1000,1000,3000,0,1\n", 84000U, false);
+    assert(strstr(last_reply, "MCTL,1,7,BALLPID,ERR,6") == last_reply);
+    receive_line(&protocol, "MCTL,1,8,BALLEN,1\n", 85000U, false);
     assert(ball.enabled && stepper_tx_count >= 3U);
     /* Global STOP must disable ball_balance and emit stepper emergency stop (0xFE 0x98). */
-    receive_line(&protocol, "MCTL,1,7,STOP\n", 86000U, false);
-    assert(!ball.enabled);
+    receive_line(&protocol, "MCTL,1,9,STOP\n", 86000U, false);
+    assert(!ball.enabled && !stepper.fast_pos_inited);
     assert(stepper_last_len == 5U && stepper_last_tx[1] == 0xFEU && stepper_last_tx[2] == 0x98U);
-    receive_line(&protocol, "MCTL,1,8,BALLANG,500\n", 87000U, false);
-    assert(strstr(last_reply, "MCTL,1,8,BALLANG,OK,") == last_reply);
-    receive_line(&protocol, "MCTL,1,9,BALLHOME\n", 88000U, false);
-    assert(strstr(last_reply, "MCTL,1,9,BALLHOME,OK,") == last_reply);
-    receive_line(&protocol, "MCTL,1,10,BALLZERO\n", 89000U, false);
-    assert(strstr(last_reply, "MCTL,1,10,BALLZERO,OK,") == last_reply);
+    /* BALLEN,0 after STOP must not emit fast-pos move before re-init. */
+    unsigned tx_before_dis = stepper_tx_count;
+    receive_line(&protocol, "MCTL,1,10,BALLEN,0\n", 86500U, false);
+    assert(strstr(last_reply, "MCTL,1,10,BALLEN,OK,") == last_reply);
+    assert(stepper_tx_count == tx_before_dis);
+    receive_line(&protocol, "MCTL,1,11,BALLANG,1150\n", 87000U, false);
+    assert(strstr(last_reply, "MCTL,1,11,BALLANG,OK,") == last_reply);
+    assert(stepper.last_target_cdeg == 1150 && !stepper.last_clamped);
+    receive_line(&protocol, "MCTL,1,12,BALLHOME\n", 88000U, false);
+    assert(strstr(last_reply, "MCTL,1,12,BALLHOME,OK,") == last_reply);
+    receive_line(&protocol, "MCTL,1,13,BALLZERO\n", 89000U, false);
+    assert(strstr(last_reply, "MCTL,1,13,BALLZERO,OK,") == last_reply);
+
+    /* Track gyro damping online read/write (GETTRKGYRO / SETTRKGYRO). */
+    receive_line(&protocol, "MCTL,1,14,GETTRKGYRO\n", 90000U, false);
+    assert(strcmp(last_reply, "MCTL,1,14,GETTRKGYRO,OK,60\n") == 0);
+    receive_line(&protocol, "MCTL,1,15,SETTRKGYRO,125\n", 90500U, false);
+    assert(strcmp(last_reply, "MCTL,1,15,SETTRKGYRO,OK,125\n") == 0);
+    receive_line(&protocol, "MCTL,1,16,SETTRKGYRO,1001\n", 91000U, false);
+    assert(strcmp(last_reply, "MCTL,1,16,SETTRKGYRO,ERR,6\n") == 0);
+    receive_line(&protocol, "MCTL,1,17,SETTRKGYRO,60\n", 91500U, false);
+    assert(strcmp(last_reply, "MCTL,1,17,SETTRKGYRO,OK,60\n") == 0);
 
     puts("motor protocol tests passed: empty lines, TRACK range/readiness, motion and sequence commands, probe actions, GETFF/SETFF, polarity persistence, running guards and STOP");
     return 0;

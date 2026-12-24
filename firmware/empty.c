@@ -226,16 +226,43 @@ static void delay_ms(uint32_t ms)
 {
     while (ms--) delay_cycles(CPUCLK_FREQ / 1000U);
 }
+static int tx_enqueue_irqsafe(bool high, const char *line, size_t length)
+{
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    int rc = imu_tx_enqueue(&tx, high, line, length);
+    if (rc == 0) {
+        while (!DL_UART_Main_isTXFIFOFull(UART_1_INST)) {
+            uint8_t c;
+            if (!imu_tx_pop(&tx, &c)) break;
+            DL_UART_Main_transmitData(UART_1_INST, c);
+        }
+        if (tx.active != 0U || tx.high_count != 0U || tx.low_count != 0U) {
+            DL_UART_Main_enableInterrupt(UART_1_INST, DL_UART_MAIN_INTERRUPT_TX);
+        }
+    }
+    __set_PRIMASK(primask);
+    return rc;
+}
+
+static void tx_note_low_drop_irqsafe(void)
+{
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    ++tx.low_dropped;
+    __set_PRIMASK(primask);
+}
+
 static int send_line(void *ctx, const char *line, size_t length)
 {
     (void)ctx;
-    return imu_tx_enqueue(&tx, true, line, length);
+    return tx_enqueue_irqsafe(true, line, length);
 }
 
 static int send_formatted(bool high, const char *line, size_t capacity, int length)
 {
     if (length <= 0 || (size_t)length >= capacity) return 1;
-    return imu_tx_enqueue(&tx, high, line, (size_t)length);
+    return tx_enqueue_irqsafe(high, line, (size_t)length);
 }
 
 static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
@@ -297,7 +324,7 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
     uint16_t length;
     if (!duplicate_time_transition && (immediate_mpid || periodic_mpid)) {
         length = Motor_SpeedFormatTelemetry(&sample, motor_sequence++, line, capacity);
-        if (length != 0U && imu_tx_enqueue(&tx, false, line, length) == 0) {
+        if (length != 0U && tx_enqueue_irqsafe(false, line, length) == 0) {
             ++motor_frames_queued;
             last_mpid_time_us = sample.speed.time_us;
             have_mpid_time = true;
@@ -403,11 +430,7 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
 
 static void uart_service(void)
 {
-    for (unsigned n = 0; n < 32U && !DL_UART_Main_isTXFIFOFull(UART_1_INST); ++n) {
-        uint8_t c;
-        if (!imu_tx_pop(&tx, &c)) break;
-        DL_UART_Main_transmitData(UART_1_INST, c);
-    }
+    /* TX is drained by UART_1_INST_IRQHandler; foreground handles RX recovery and commands. */
     /* A loss invalidates the accumulated command. Discard through the next LF;
      * never execute a suffix accidentally joined onto an earlier command. */
     uint32_t primask = __get_PRIMASK();
@@ -490,8 +513,17 @@ void UART_1_INST_IRQHandler(void)
         rx[rx_head] = (uint8_t)data;
         rx_head = next;
     }
+    for (unsigned n = 0; n < 8U && !DL_UART_Main_isTXFIFOFull(UART_1_INST); ++n) {
+        uint8_t c;
+        if (!imu_tx_pop(&tx, &c)) {
+            DL_UART_Main_disableInterrupt(UART_1_INST, DL_UART_MAIN_INTERRUPT_TX);
+            break;
+        }
+        DL_UART_Main_transmitData(UART_1_INST, c);
+    }
     DL_UART_Main_clearInterruptStatus(UART_1_INST,
-        DL_UART_MAIN_INTERRUPT_RX | DL_UART_MAIN_INTERRUPT_RX_TIMEOUT_ERROR);
+        DL_UART_MAIN_INTERRUPT_RX | DL_UART_MAIN_INTERRUPT_RX_TIMEOUT_ERROR |
+        DL_UART_MAIN_INTERRUPT_TX);
     /* A byte may arrive during the clear, or remain after the bounded drain. */
     if (!DL_UART_Main_isRXFIFOEmpty(UART_1_INST))
         NVIC_SetPendingIRQ(UART_1_INST_INT_IRQN);
@@ -501,9 +533,12 @@ static void uart_rx_init(void)
     DL_UART_Main_disable(UART_1_INST);
     DL_UART_Main_enableFIFOs(UART_1_INST);
     DL_UART_Main_setRXFIFOThreshold(UART_1_INST, DL_UART_RX_FIFO_LEVEL_ONE_ENTRY);
+    DL_UART_Main_setTXFIFOThreshold(UART_1_INST, DL_UART_TX_FIFO_LEVEL_3_4_EMPTY);
     while (!DL_UART_Main_isRXFIFOEmpty(UART_1_INST)) (void)DL_UART_Main_receiveData(UART_1_INST);
     DL_UART_Main_clearInterruptStatus(UART_1_INST,
-        DL_UART_MAIN_INTERRUPT_RX | DL_UART_MAIN_INTERRUPT_RX_TIMEOUT_ERROR);
+        DL_UART_MAIN_INTERRUPT_RX | DL_UART_MAIN_INTERRUPT_RX_TIMEOUT_ERROR |
+        DL_UART_MAIN_INTERRUPT_TX);
+    DL_UART_Main_disableInterrupt(UART_1_INST, DL_UART_MAIN_INTERRUPT_TX);
     DL_UART_Main_enableInterrupt(UART_1_INST,
         DL_UART_MAIN_INTERRUPT_RX | DL_UART_MAIN_INTERRUPT_RX_TIMEOUT_ERROR);
     NVIC_ClearPendingIRQ(UART_1_INST_INT_IRQN);
@@ -518,11 +553,14 @@ int main(void)
     uint32_t last_imu = 0, last_gray_scan = 0, last_gray_report = 0;
     uint32_t last_ui_tick = 0, last_oled_render = 0;
     uint32_t last_stats = 0, last_motor_stats = 0, last_mbal = 0;
+    uint32_t last_bb_step_us = 0U;
     uint32_t prev_vis_frames = 0U, prev_vis_us = 0U;
-    bool have_vis_prev = false;
+    bool have_vis_prev = false, have_bb_step = false;
     uint8_t reported_gray_bits = 0U;
     bool have_gray_report = false;
     bool run_timer_active = false;
+    bool last_run_was_seq = false, prev_is_running = false;
+    uint8_t prev_ind_state = 0U;
     uint32_t run_start_us = 0U, run_elapsed_ms = 0U;
     uint32_t reported_high = 0, reported_low = 0;
     uint32_t reported_hw_errors = 0, reported_rx_full = 0;
@@ -550,6 +588,7 @@ int main(void)
         BoardKeys_Init(&board_keys, &keys_port, boot_now / 1000U);
         BoardIndicatorPort ind_port = BoardIndicator_Mspm0Port();
         BoardIndicator_Init(&board_indicator, &ind_port, boot_now / 1000U);
+        BoardIndicator_SetLed(&board_indicator, IND_LED_BLINK_SLOW, boot_now / 1000U);
         ZdtX42sPort zdt_port = ZdtX42s_Mspm0Port();
         zdt_port.now_us = zdt_now_us;
         ZdtX42s_Init(&stepper_x42s, &zdt_port, NULL);
@@ -581,7 +620,8 @@ int main(void)
         now = micros();
         Vision_Mspm0Poll(&vision_uart, now);
         if ((uint32_t)(now - last_ui_tick) >= 20000U) {
-            last_ui_tick += ((uint32_t)(now - last_ui_tick) / 20000U) * 20000U;
+            const uint32_t ui_elapsed_us = (uint32_t)(now - last_ui_tick);
+            last_ui_tick += (ui_elapsed_us / 20000U) * 20000U;
             uint32_t now_ms = now / 1000U;
             BoardKeys_Update(&board_keys, now_ms);
             BoardKeyEvent key_evt;
@@ -590,11 +630,20 @@ int main(void)
                 (void)key_evt;
             }
             BoardIndicator_Update(&board_indicator, now_ms);
-            if (ball_balance.enabled) {
-                VisionBallState vis_ball;
-                Vision_GetBallState(&vision_uart, now, &vis_ball);
-                bool vis_new = vis_ball.valid && (!have_vis_prev || vis_ball.frame_count != prev_vis_frames);
-                float vis_dt_s = 0.02f;
+        }
+        if (ball_balance.enabled) {
+            VisionBallState vis_ball;
+            Vision_GetBallState(&vision_uart, now, &vis_ball);
+            const bool vis_new = vis_ball.valid && (!have_vis_prev || vis_ball.frame_count != prev_vis_frames);
+            const uint32_t bb_elapsed_us = have_bb_step ? (uint32_t)(now - last_bb_step_us) : 10000U;
+            /* Event-driven on fresh vision frame (>=5 ms floor) with 100 Hz (10 ms) fallback. */
+            if ((vis_new && bb_elapsed_us >= 5000U) || bb_elapsed_us >= 10000U) {
+                last_bb_step_us = now;
+                have_bb_step = true;
+                float bb_dt_s = (float)bb_elapsed_us * 1e-6f;
+                if (bb_dt_s < 0.005f) bb_dt_s = 0.005f;
+                else if (bb_dt_s > 0.10f) bb_dt_s = 0.10f;
+                float vis_dt_s = bb_dt_s;
                 if (vis_new && have_vis_prev) {
                     uint32_t du = (uint32_t)(vis_ball.last_frame_us - prev_vis_us);
                     if (du >= 1000U && du <= 200000U) vis_dt_s = (float)du * 1e-6f;
@@ -606,6 +655,12 @@ int main(void)
                 } else if (!vis_ball.valid) {
                     have_vis_prev = false;
                 }
+                const bool bb_imu_ok = motion_imu_ready(now);
+                float accel_x_mps2 = 0.0f;
+                if (bb_imu_ok) {
+                    const float gx_unit = 2.0f * (imu.q[1] * imu.q[3] - imu.q[0] * imu.q[2]);
+                    accel_x_mps2 = (imu.accel_g[0] - gx_unit) * BALL_BALANCE_GRAVITY_MPS2;
+                }
                 const BallBalanceInput bb_in = {
                     .pos_mm = (float)vis_ball.ball_pos_01mm * 0.1f,
                     .vis_valid = vis_ball.valid,
@@ -615,14 +670,17 @@ int main(void)
                     .gyro_z_dps = imu.gyro_dps[2],
                     .pitch_deg = imu.pitch_deg,
                     .roll_deg = imu.roll_deg,
-                    .imu_valid = motion_imu_ready(now),
-                    .dt_s = 0.02f,
+                    .imu_valid = bb_imu_ok,
+                    .dt_s = bb_dt_s,
+                    .accel_x_mps2 = accel_x_mps2,
+                    .has_linear_accel = bb_imu_ok,
                 };
                 int32_t cmd_cdeg = BallBalance_Step(&ball_balance, &bb_in);
-                (void)ZdtX42s_FastPosMoveCdeg(&stepper_x42s, cmd_cdeg);
-            } else {
-                have_vis_prev = false;
+                (void)ZdtX42s_FastPosMoveCdegIfChanged(&stepper_x42s, cmd_cdeg);
             }
+        } else {
+            have_vis_prev = false;
+            have_bb_step = false;
         }
         if ((uint32_t)(now - last_mbal) >= 50000U && tx.low_count < IMU_TX_LOW_SLOTS) {
             VisionBallState vis_ball;
@@ -645,6 +703,11 @@ int main(void)
             bool seq_running = seq_ok && m_seq.state == MOTION_SEQ_RUNNING;
             bool task_running = task_ok && m_task.state == MOTION_STATE_RUNNING;
             bool is_running = task_running || seq_running;
+            if (seq_running) {
+                last_run_was_seq = true;
+            } else if (task_running) {
+                last_run_was_seq = false;
+            }
             if (is_running) {
                 if (!run_timer_active) {
                     run_timer_active = true;
@@ -655,6 +718,30 @@ int main(void)
                 run_elapsed_ms = (uint32_t)(now - run_start_us) / 1000U;
                 run_timer_active = false;
             }
+            {
+                const uint32_t ind_now_ms = now / 1000U;
+                const bool task_done_edge = prev_is_running && !is_running &&
+                    ((last_run_was_seq && seq_ok && m_seq.state == MOTION_SEQ_DONE) ||
+                     (!last_run_was_seq && task_ok && m_task.state == MOTION_STATE_DONE));
+                const bool fault_now = !motor_ready ||
+                    (task_ok && m_task.state == MOTION_STATE_FAILED) ||
+                    (seq_ok && m_seq.state == MOTION_SEQ_FAILED);
+                const bool active_now = is_running || ball_balance.enabled;
+                const uint8_t ind_state = fault_now ? 2U : (active_now ? 1U : 0U);
+                if (ind_state != prev_ind_state) {
+                    const IndLedPattern pat = ind_state == 2U ? IND_LED_BLINK_FAST
+                                            : (ind_state == 1U ? IND_LED_ON : IND_LED_BLINK_SLOW);
+                    BoardIndicator_SetLed(&board_indicator, pat, ind_now_ms);
+                    if (ind_state == 2U && prev_ind_state == 1U) {
+                        BoardIndicator_SetBeep(&board_indicator, IND_BEEP_DOUBLE, ind_now_ms);
+                    }
+                    prev_ind_state = ind_state;
+                }
+                if (task_done_edge) {
+                    BoardIndicator_SetBeep(&board_indicator, IND_BEEP_SHORT, ind_now_ms);
+                }
+                prev_is_running = is_running;
+            }
             if ((uint32_t)(now - last_oled_render) >= 100000U) {
                 last_oled_render += ((uint32_t)(now - last_oled_render) / 100000U) * 100000U;
                 OledH26Status h26 = {0};
@@ -662,6 +749,9 @@ int main(void)
                 if (seq_running) {
                     h26.task_id = 4U; /* SEQ */
                     h26.state = 1U;
+                } else if (last_run_was_seq && seq_ok && m_seq.state != MOTION_SEQ_IDLE) {
+                    h26.task_id = 4U; /* SEQ */
+                    h26.state = (uint8_t)m_seq.state;
                 } else if (task_ok) {
                     h26.task_id = (uint8_t)m_task.mode;
                     h26.state = (uint8_t)m_task.state;
@@ -674,10 +764,11 @@ int main(void)
         if (imu.ready && (uint32_t)(now - last_imu) >= 20000U) {
             last_imu += ((uint32_t)(now - last_imu) / 20000U) * 20000U;
             uint16_t n = imu660rb_format_telemetry(&imu, sequence, line, sizeof line);
-            if (n && imu_tx_enqueue(&tx, false, line, n) == 0) ++sequence;
+            if (n && tx_enqueue_irqsafe(false, line, n) == 0) ++sequence;
         }
-        if ((uint32_t)(now - last_gray_scan) >= 10000U) {
-            last_gray_scan += ((uint32_t)(now - last_gray_scan) / 10000U) * 10000U;
+        /* 200 Hz (5 ms) grayscale scan halves phase lag against the 100 Hz speed loop. */
+        if ((uint32_t)(now - last_gray_scan) >= 5000U) {
+            last_gray_scan += ((uint32_t)(now - last_gray_scan) / 5000U) * 5000U;
             (void)grayscale_start();
         }
         uint8_t gray;
@@ -706,7 +797,7 @@ int main(void)
                 }
             } else {
                 /* Count the report skipped before enqueue in the existing ITX statistic. */
-                ++tx.low_dropped;
+                tx_note_low_drop_irqsafe();
             }
         }
         if ((uint32_t)(now - last_stats) >= 1000000U) {

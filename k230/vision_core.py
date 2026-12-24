@@ -1,10 +1,73 @@
 """Pure Python vision core for 25 cm steel ball tracking (MicroPython + CPython)."""
 
 import math
+try:
+    import ujson as _json
+except ImportError:
+    import json as _json
 
 FRAME_HEAD0 = 0xAA
 FRAME_HEAD1 = 0x55
 FRAME_LEN = 8
+
+
+def compute_adaptive_gray_threshold(bg_median, offset=55, min_thr=115, max_thr=220):
+    """Derive bright steel-ball grayscale lower threshold from ROI background median."""
+    thr = int(round(float(bg_median) + float(offset)))
+    if thr < int(min_thr):
+        thr = int(min_thr)
+    elif thr > int(max_thr):
+        thr = int(max_thr)
+    return thr
+
+
+def load_beam_calibration(path, defaults):
+    """Load optional JSON beam calibration; safely fall back to defaults on any error."""
+    out = dict(defaults)
+    try:
+        with open(path, "r") as fp:
+            raw = _json.loads(fp.read())
+    except BaseException:
+        return out
+    if not isinstance(raw, dict):
+        return out
+
+    roi = raw.get("roi")
+    if isinstance(roi, (list, tuple)) and len(roi) == 4:
+        try:
+            vals = tuple(int(v) for v in roi)
+            if vals[2] > 0 and vals[3] > 0 and vals[0] >= 0 and vals[1] >= 0:
+                out["roi"] = vals
+        except (TypeError, ValueError):
+            pass
+
+    for key in ("p_left", "p_center", "p_right"):
+        pt = raw.get(key)
+        if isinstance(pt, (list, tuple)) and len(pt) == 2:
+            try:
+                out[key] = (int(pt[0]), int(pt[1]))
+            except (TypeError, ValueError):
+                pass
+
+    half_len = raw.get("half_len_mm")
+    if half_len is not None:
+        try:
+            val = float(half_len)
+            if 20.0 <= val <= 500.0:
+                out["half_len_mm"] = val
+        except (TypeError, ValueError):
+            pass
+
+    gray_low = raw.get("gray_low")
+    if gray_low is not None:
+        try:
+            val = int(gray_low)
+            if 40 <= val <= 245:
+                out["gray_low"] = val
+        except (TypeError, ValueError):
+            pass
+
+    return out
 
 
 def pack_ball_frame(pos_01mm, valid, seq=0):

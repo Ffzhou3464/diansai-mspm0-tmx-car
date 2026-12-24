@@ -94,6 +94,25 @@ int main(void)
     assert(ZdtX42s_FastPosMoveCdeg(&timed_dev, 300));
     assert(g_delay_calls == 1U);
 
+    /* Dynamic soft limit update and validation */
+    assert(!ZdtX42s_SetLimitCdeg(&dev, 1000, 1000));
+    assert(!ZdtX42s_SetLimitCdeg(&dev, -3000, 1000));
+    assert(ZdtX42s_SetLimitCdeg(&dev, -1500, 1500));
+    assert(ZdtX42s_FastPosMoveCdeg(&dev, 1200));
+    assert(!dev.last_clamped && dev.last_target_cdeg == 1200);
+
+    /* Deduplicated move skips redundant UART frames when target pulses are unchanged */
+    uint32_t tx_before = dev.tx_ok;
+    assert(ZdtX42s_FastPosMoveCdegIfChanged(&dev, 1200));
+    assert(dev.tx_ok == tx_before);
+    assert(ZdtX42s_FastPosMoveCdegIfChanged(&dev, 1250));
+    assert(dev.tx_ok == tx_before + 1U && dev.last_target_cdeg == 1250);
+
+    /* EmergencyStop must invalidate fast_pos_inited so caller re-inits before fast moves */
+    assert(dev.fast_pos_inited);
+    assert(ZdtX42s_EmergencyStop(&dev));
+    assert(!dev.fast_pos_inited);
+
     printf("test_zdt_x42s PASS\n");
     return 0;
 }

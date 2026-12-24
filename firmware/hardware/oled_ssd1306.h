@@ -9,8 +9,9 @@
 #define OLED_PAGES 8U
 #define OLED_CHUNK_BYTES 32U
 #define OLED_CHUNKS_PER_PAGE (OLED_WIDTH / OLED_CHUNK_BYTES)
+#define OLED_STEPS_PER_PAGE (1U + OLED_CHUNKS_PER_PAGE) /* 1 page-addr step + 4 data chunks */
 #define OLED_ADDR_7BIT 0x3CU
-#define OLED_CHUNK_PERIOD_US 3125U /* 32 chunks * 3.125 ms = 100 ms (10 Hz) */
+#define OLED_CHUNK_PERIOD_US 2500U /* 8 pages * 5 steps * 2.5 ms = 100 ms (10 Hz) */
 #define OLED_RETRY_US 1000000U
 
 typedef struct {

@@ -16,7 +16,8 @@ $tests = @(
     @{Name='board-indicator'; Defines=@('BOARD_INDICATOR_HOST_TEST'); Sources=@((Join-Path $project 'hardware/board_indicator.c'),(Join-Path $project 'hardware/tests/test_board_indicator.c'))},
     @{Name='zdt-x42s'; Defines=@('ZDT_X42S_HOST_TEST'); Sources=@((Join-Path $project 'hardware/zdt_x42s.c'),(Join-Path $project 'hardware/tests/test_zdt_x42s.c'))},
     @{Name='vision-uart'; Defines=@('VISION_UART_HOST_TEST'); Sources=@((Join-Path $project 'hardware/vision_uart.c'),(Join-Path $project 'hardware/tests/test_vision_uart.c'))},
-    @{Name='ball-balance'; Defines=@('BALL_BALANCE_HOST_TEST'); Sources=@((Join-Path $project 'hardware/ball_balance.c'),(Join-Path $project 'hardware/tests/test_ball_balance.c'))}
+    @{Name='ball-balance'; Defines=@('BALL_BALANCE_HOST_TEST'); Sources=@((Join-Path $project 'hardware/ball_balance.c'),(Join-Path $project 'hardware/tests/test_ball_balance.c'))},
+    @{Name='oled-ssd1306'; Defines=@('OLED_SSD1306_HOST_TEST'); Sources=@((Join-Path $project 'hardware/oled_ssd1306.c'),(Join-Path $project 'hardware/tests/test_oled_ssd1306.c'))}
 )
 foreach ($test in $tests) {
     $args = @('-std=c11','-Wall','-Wextra','-Wshadow','-Werror','-I',$base,'-I',$project,'-I',(Join-Path $project 'hardware'),'-I',(Join-Path $project 'hardware/tests'))
