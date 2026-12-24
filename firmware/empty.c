@@ -45,8 +45,9 @@ static int send_formatted(bool high, const char *line, size_t capacity, int leng
 
 static const MotorSpeedConfig motor_speed_config = {
     .encoder = {ENCODER_DEFAULT_CPR, ENCODER_DEFAULT_CPR, ENCODER_SPEED_FILTER_DEFAULT_US},
-    .pid = {.kp = 0.8f, .ki = 4.5f, .duty_limit = 650U,
-            .rpm_limit = MOTOR_MAX_TARGET_CRPM / 100.0f},
+    /* MG370 12V 1:34：800‰ 与 220 RPM（约 75 cm/s）匹配，保留压降余量并使弯道防饱和保护生效。 */
+    .pid = {.kp = 0.8f, .ki = 4.5f, .duty_limit = 800U,
+            .rpm_limit = 220.0f},
     /* 台架起始值，正反转最小有效占空比分别实测后设定。 */
     .deadzone = {.a_forward = 50, .a_reverse = 50, .b_forward = 50, .b_reverse = 50},
     .host_timeout_us = MOTOR_SPEED_DEFAULT_TIMEOUT_US,
