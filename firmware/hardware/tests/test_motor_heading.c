@@ -188,7 +188,7 @@ static void test_startup_static_assist_run_bias_and_zero_target_braking(void)
     /* A negative PID correction cannot pull either running wheel below 45% of breakaway duty. */
     Motor_SpeedStop();
     MotorSpeedConfig overspeed_config = startup_config;
-    overspeed_config.pid.kp = 20.0f;
+    overspeed_config.pid.kp = 12.0f;
     now_us += ENCODER_SPEED_PERIOD_US;
     encoder_delta = 0;
     assert(Motor_SpeedInit(&overspeed_config, now_us));

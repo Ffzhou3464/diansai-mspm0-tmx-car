@@ -47,13 +47,15 @@ static uint32_t record_crc_n(const uint32_t *words, unsigned count)
 bool MotorStore_Validate(const MotorStoreValues *v)
 {
     return v && (v->kp_m != 0U || v->ki_m != 0U) &&
-           v->kp_m <= 20000U && v->ki_m <= 50000U && v->kd_m <= 1000U &&
+           v->kp_m <= 12000U && v->ki_m <= 35000U && v->kd_m <= 1000U &&
            v->duty_limit >= 1U && v->duty_limit <= MOTOR_MAX_DUTY &&
-           v->rpm_limit_crpm >= 100U &&
+           v->rpm_limit_crpm >= 100U && v->rpm_limit_crpm <= 26000U &&
            v->a_forward < v->duty_limit && v->a_reverse < v->duty_limit &&
            v->b_forward < v->duty_limit && v->b_reverse < v->duty_limit &&
-           v->cpr_a >= 100U && v->cpr_a <= 10000U &&
-           v->cpr_b >= 100U && v->cpr_b <= 10000U &&
+           v->a_forward <= 300U && v->a_reverse <= 300U &&
+           v->b_forward <= 300U && v->b_reverse <= 300U &&
+           v->cpr_a >= 1200U && v->cpr_a <= 2400U &&
+           v->cpr_b >= 1200U && v->cpr_b <= 2400U &&
            v->invert_mask <= 7U &&
            v->kv_a_m >= MOTOR_STORE_KV_MIN_M && v->kv_a_m <= MOTOR_STORE_KV_MAX_M &&
            v->kv_b_m >= MOTOR_STORE_KV_MIN_M && v->kv_b_m <= MOTOR_STORE_KV_MAX_M;

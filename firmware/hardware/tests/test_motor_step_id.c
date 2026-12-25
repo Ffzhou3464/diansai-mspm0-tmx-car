@@ -228,7 +228,7 @@ static void test_feedforward_update_threshold(void)
     assert(Motor_SpeedGetFeedforward(&kv_a, &kv_b));
     assert(kv_a == 2800U && kv_b == 2800U);
 
-    /* ΔRPM 达到 5 时更新（160‰ / 6 RPM 超出上限，应限幅到 8.0）。 */
+    /* ΔRPM 达到 5 时 STEPID 仅上报结果，不静默覆写前馈值（SETFF 为唯一写入源）。 */
     setup();
     start_step(40U, 160U);
     filtered_rpm_a = filtered_rpm_b = 10.0f;
@@ -237,7 +237,7 @@ static void test_feedforward_update_threshold(void)
     for (unsigned i = 0; i < 80U; ++i) (void)tick(0, 0);
     assert(read_step().state == MOTOR_STEP_ID_DONE);
     assert(Motor_SpeedGetFeedforward(&kv_a, &kv_b));
-    assert(kv_a == 8000U && kv_b == 8000U);
+    assert(kv_a == 2800U && kv_b == 2800U);
     assert(!Motor_SpeedSetFeedforward(299U, 2800U));
     assert(!Motor_SpeedSetFeedforward(2800U, 8001U));
     assert(Motor_SpeedSetFeedforward(300U, 8000U));

@@ -222,6 +222,9 @@ static void apply_output(MotorChannel *channel, MotorMode mode, uint32_t duty)
         return;
     }
     if (mode == MOTOR_BRAKE) {
+        if (changed) {
+            force_pwm(pwm, DL_TIMER_FORCE_OUT_HIGH);
+        }
         return;
     }
 
@@ -304,6 +307,8 @@ void Motor_Stop(void)
 #define SPEED_FF_DEFAULT_COULOMB_RATIO 0.55f
 #define SPEED_FF_DEFAULT_KV_PERMILLE_PER_RPM 2.80f
 #define SPEED_FF_STATIC_ASSIST_MAX_US 40000U
+#define SPEED_FF_STATIC_COOLDOWN_US 200000U
+#define SPEED_STEER_SLEW_RPM_PER_S 360.0f
 #define SPEED_PID_PROP_WEIGHT_B 0.70f
 #define SPEED_CONTINUOUS_ZERO_MAX_RPM 30.0f
 #define ENC_SYNC_KP_RPM_PER_REV 60.0f
@@ -323,6 +328,7 @@ typedef struct {
     float pwm;
     uint32_t feedback_wait_us;
     uint32_t stall_assist_us;
+    uint32_t stall_cooldown_us;
     int32_t feedback_progress;
     int32_t duty;
     int feedback_direction;
@@ -353,7 +359,10 @@ static int8_t heading_prev_sign;
 static MotorFeedforward ff_a = {SPEED_FF_DEFAULT_COULOMB_RATIO, SPEED_FF_DEFAULT_KV_PERMILLE_PER_RPM};
 static MotorFeedforward ff_b = {SPEED_FF_DEFAULT_COULOMB_RATIO, SPEED_FF_DEFAULT_KV_PERMILLE_PER_RPM};
 static float enc_sync_rev_error;
+static float enc_sync_trim_prev;
 static float steer_diff_rpm;
+static float steer_trim_prev;
+static uint8_t enc_invalid_streak;
 static float step_id_p1_sum_a, step_id_p1_sum_b, step_id_p2_sum_a, step_id_p2_sum_b;
 static uint32_t step_id_p1_cnt, step_id_p2_cnt;
 static MotorDeadzoneProbeInfo deadzone_probe;
@@ -450,19 +459,21 @@ static void heading_adaptive_reset(void)
 
 static bool valid_pid(MotorSpeedPidConfig pid)
 {
-    return isfinite(pid.kp) && pid.kp >= 0.0f &&
-           isfinite(pid.ki) && pid.ki >= 0.0f &&
-           isfinite(pid.kd) && pid.kd >= 0.0f &&
+    return isfinite(pid.kp) && pid.kp >= 0.0f && pid.kp <= 12.0f &&
+           isfinite(pid.ki) && pid.ki >= 0.0f && pid.ki <= 35.0f &&
+           isfinite(pid.kd) && pid.kd >= 0.0f && pid.kd <= 1.0f &&
            (pid.kp > 0.0f || pid.ki > 0.0f) &&
            pid.duty_limit > 0U && pid.duty_limit <= MOTOR_MAX_DUTY &&
            isfinite(pid.rpm_limit) && pid.rpm_limit > 0.0f &&
-           pid.rpm_limit <= MOTOR_MAX_TARGET_CRPM / 100.0f;
+           pid.rpm_limit <= 260.0f;
 }
 
 static bool valid_deadzone(MotorDeadzone deadzone, uint16_t duty_limit)
 {
     return deadzone.a_forward < duty_limit && deadzone.a_reverse < duty_limit &&
-           deadzone.b_forward < duty_limit && deadzone.b_reverse < duty_limit;
+           deadzone.b_forward < duty_limit && deadzone.b_reverse < duty_limit &&
+           deadzone.a_forward <= 300U && deadzone.a_reverse <= 300U &&
+           deadzone.b_forward <= 300U && deadzone.b_reverse <= 300U;
 }
 
 bool Motor_SpeedInit(const MotorSpeedConfig *config, uint32_t now_us)
@@ -484,7 +495,10 @@ bool Motor_SpeedInit(const MotorSpeedConfig *config, uint32_t now_us)
     heading_adaptive_reset();
     heading_hold_enabled = true;
     enc_sync_rev_error = 0.0f;
+    enc_sync_trim_prev = 0.0f;
     steer_diff_rpm = 0.0f;
+    steer_trim_prev = 0.0f;
+    enc_invalid_streak = 0U;
     deadzone_probe = (MotorDeadzoneProbeInfo){.state = MOTOR_DZ_PROBE_IDLE};
     deadzone_progress = 0;
     deadzone_zero_frames = deadzone_limit_periods = 0U;
@@ -921,7 +935,8 @@ bool Motor_SpeedSetTargetsMps(float target_a_mps, float target_b_mps)
 
 static bool start_speed(uint32_t now_us, bool next_step)
 {
-    if (!speed_initialized || enabled || motion_running() ||
+    if (!speed_initialized || motion_running() ||
+        (enabled && (next_step || speed_fault == MOTOR_SPEED_FAULT_NONE)) ||
         current_encoder_status(now_us) != ENCODER_SPEED_READY) {
         return false;
     }
@@ -972,7 +987,7 @@ void Motor_SpeedStop(void)
     if (turn_probe_running()) {
         turn_probe_finish(MOTOR_TURN_PROBE_ABORTED, MOTOR_TURN_PROBE_REASON_STOPPED);
     }
-    if (speed_running) {
+    if (speed_running || enabled) {
         Motor_Enable(false);
         speed_running = false;
     }
@@ -983,12 +998,39 @@ void Motor_SpeedStop(void)
     heading_adaptive_reset();
     heading_hold_enabled = true;
     enc_sync_rev_error = 0.0f;
+    enc_sync_trim_prev = 0.0f;
     steer_diff_rpm = 0.0f;
+    steer_trim_prev = 0.0f;
+    enc_invalid_streak = 0U;
 }
 
 static void speed_stop_with_fault(MotorSpeedFault fault)
 {
-    Motor_SpeedStop();
+    if (deadzone_probe_running()) {
+        deadzone_probe_finish(MOTOR_DZ_PROBE_ABORTED, MOTOR_DZ_PROBE_REASON_STOPPED);
+    }
+    if (step_id_running()) {
+        step_id_finish(MOTOR_STEP_ID_ABORTED, MOTOR_STEP_ID_REASON_STOPPED);
+    }
+    if (turn_probe_running()) {
+        turn_probe_finish(MOTOR_TURN_PROBE_ABORTED, MOTOR_TURN_PROBE_REASON_STOPPED);
+    }
+    /* P0-2: 故障停机保持 STBY 使能并执行 TB6612 短路制动 (PWM=1, IN1=IN2=HIGH)。 */
+    if (speed_running) {
+        Motor_Stop();
+        speed_running = false;
+    }
+    pid_a = (SpeedPid){0};
+    pid_b = (SpeedPid){0};
+    heading_integral = 0.0f;
+    heading_mode = MOTOR_HEADING_OFF;
+    heading_adaptive_reset();
+    heading_hold_enabled = true;
+    enc_sync_rev_error = 0.0f;
+    enc_sync_trim_prev = 0.0f;
+    steer_diff_rpm = 0.0f;
+    steer_trim_prev = 0.0f;
+    enc_invalid_streak = 0U;
     speed_fault = fault;
 }
 
@@ -1139,25 +1181,37 @@ static bool speed_pid_step(SpeedPid *pid, const MotorFeedforward *ff, float effe
     float static_assist = 0.0f;
     const float abs_measured = fabsf(measured);
     const uint32_t dt_us = (uint32_t)(seconds * 1000000.0f + 0.5f);
-    if (abs_measured < 4.0f && ref_mag >= 3.0f &&
-        pid->stall_assist_us < SPEED_FF_STATIC_ASSIST_MAX_US) {
-        const float static_fade = 1.0f - abs_measured / 4.0f;
-        static_assist = static_fade * (1.0f - ff->coulomb_ratio) * minimum;
-        if (pid->pwm >= 0.90f * minimum) {
-            pid->stall_assist_us += dt_us;
+    if (abs_measured < 4.0f && ref_mag >= 3.0f) {
+        if (pid->stall_assist_us < SPEED_FF_STATIC_ASSIST_MAX_US) {
+            const float static_fade = 1.0f - abs_measured / 4.0f;
+            static_assist = static_fade * (1.0f - ff->coulomb_ratio) * minimum;
+            if (pid->pwm >= 0.90f * minimum) {
+                pid->stall_assist_us += dt_us;
+            }
+            pid->stall_cooldown_us = 0U;
+        } else if (abs_measured < 1.0f) {
+            pid->stall_cooldown_us += dt_us;
+            if (pid->stall_cooldown_us >= SPEED_FF_STATIC_COOLDOWN_US) {
+                pid->stall_assist_us = 0U;
+                pid->stall_cooldown_us = 0U;
+            }
+        } else {
+            pid->stall_cooldown_us = 0U;
         }
     } else if (abs_measured >= 4.0f) {
         pid->stall_assist_us = 0U;
+        pid->stall_cooldown_us = 0U;
     }
 
-    const float output_floor = fminf(pwm_ceiling, fmaxf(pwm_floor, 0.45f * minimum));
+    const float i_limit = fminf(0.40f * limit, 320.0f);
+    const float output_floor = fminf(pwm_ceiling, fmaxf(pwm_floor, run_bias_scale * 0.45f * minimum));
     float output = ff_term + static_assist + pd + pid->integral;
     if (increment > 0.0f) {
-        increment = limit_float(increment, 0.0f, limit_float(pwm_ceiling - output, 0.0f, limit));
+        increment = limit_float(increment, 0.0f, limit_float(pwm_ceiling - output, 0.0f, i_limit));
     } else {
-        increment = limit_float(increment, -limit_float(output - output_floor, 0.0f, limit), 0.0f);
+        increment = limit_float(increment, -limit_float(output - output_floor, 0.0f, i_limit), 0.0f);
     }
-    pid->integral = limit_float(pid->integral + increment, -limit, limit);
+    pid->integral = limit_float(pid->integral + increment, -i_limit, i_limit);
     pid->last_measurement = measured;
     pid->control_direction = (int8_t)direction;
     pid->pwm = limit_float(ff_term + static_assist + pd + pid->integral, output_floor, pwm_ceiling);
@@ -1339,20 +1393,7 @@ static void step_id_update(uint32_t now_us, const EncoderSpeedSample *speed)
         return;
     }
     if (step_id.phase == 2U && now_us - step_id.step_t_us >= 800000U) {
-        if (step_id_p1_cnt > 0U && step_id_p2_cnt > 0U) {
-            const float drpm_a = (step_id_p2_sum_a / (float)step_id_p2_cnt) -
-                                 (step_id_p1_sum_a / (float)step_id_p1_cnt);
-            const float drpm_b = (step_id_p2_sum_b / (float)step_id_p2_cnt) -
-                                 (step_id_p1_sum_b / (float)step_id_p1_cnt);
-            if (drpm_a >= 5.0f) {
-                ff_a.kv_permille_per_rpm = limit_float(
-                    (float)(step_id.high_a - step_id.low_a) / drpm_a, 0.30f, 8.0f);
-            }
-            if (drpm_b >= 5.0f) {
-                ff_b.kv_permille_per_rpm = limit_float(
-                    (float)(step_id.high_b - step_id.low_b) / drpm_b, 0.30f, 8.0f);
-            }
-        }
+        /* P0-6: STEPID 仅上报辨识结果，不静默覆写 RAM 中 ff_a/ff_b；SETFF 为唯一写入源。 */
         step_id_finish(MOTOR_STEP_ID_DONE, MOTOR_STEP_ID_REASON_NONE);
     }
 }
@@ -1427,18 +1468,26 @@ bool Motor_SpeedUpdate(uint32_t now_us, MotorSpeedSample *sample)
     float heading_error = 0.0f, heading_trim = 0.0f;
     if (speed_running) {
         float seconds = (float)speed.interval_us * 0.000001f;
-        if (status != ENCODER_SPEED_READY) {
-            speed_stop_with_fault(status == ENCODER_SPEED_GAP ?
-                MOTOR_SPEED_FAULT_SAMPLE_GAP : MOTOR_SPEED_FAULT_ENCODER);
+        if (status == ENCODER_SPEED_INVALID_TRANSITION) {
+            if (++enc_invalid_streak >= 3U) {
+                speed_stop_with_fault(MOTOR_SPEED_FAULT_ENCODER);
+            }
+        } else if (status != ENCODER_SPEED_READY) {
+            enc_invalid_streak = 0U;
+            speed_stop_with_fault(MOTOR_SPEED_FAULT_SAMPLE_GAP);
         } else if (feedback_timed_out(&pid_a, speed.delta_1, speed.interval_us)) {
+            enc_invalid_streak = 0U;
             speed_stop_with_fault(MOTOR_SPEED_FAULT_FEEDBACK_A);
         } else if (feedback_timed_out(&pid_b, speed.delta_2, speed.interval_us)) {
+            enc_invalid_streak = 0U;
             speed_stop_with_fault(MOTOR_SPEED_FAULT_FEEDBACK_B);
         } else if (heading_mode == MOTOR_HEADING_HOLD &&
                    (!heading_is_fresh(now_us) || heading.attitude_losses != heading_start_losses)) {
+            enc_invalid_streak = 0U;
             Motor_SpeedStop();
             heading_mode = MOTOR_HEADING_LOST;
         } else {
+            enc_invalid_streak = 0U;
             /* Ramp only the base targets first; heading correction is applied to these references. */
             advance_speed_reference(&pid_a, target_a, speed.rpm_1, speed.filtered_rpm_1, seconds);
             advance_speed_reference(&pid_b, target_b, speed.rpm_2, speed.filtered_rpm_2, seconds);
@@ -1516,12 +1565,21 @@ bool Motor_SpeedUpdate(uint32_t now_us, MotorSpeedSample *sample)
                 const float sync_lim = fminf(ENC_SYNC_MAX_TRIM_RPM, 0.30f * base_abs);
                 sync_trim = limit_float(-ENC_SYNC_KP_RPM_PER_REV * enc_sync_rev_error,
                                         -sync_lim, sync_lim);
+                enc_sync_trim_prev = sync_trim;
             } else {
                 enc_sync_rev_error = 0.0f;
+                const float decay_step = SPEED_STEER_SLEW_RPM_PER_S * seconds;
+                if (enc_sync_trim_prev > decay_step) enc_sync_trim_prev -= decay_step;
+                else if (enc_sync_trim_prev < -decay_step) enc_sync_trim_prev += decay_step;
+                else enc_sync_trim_prev = 0.0f;
+                sync_trim = enc_sync_trim_prev;
             }
-            const float trim = heading_trim + sync_trim;
-            const float ref_a = wheel_reference(pid_a.reference_rpm, target_a, steer_diff_rpm, trim);
-            const float ref_b = wheel_reference(pid_b.reference_rpm, target_b, -steer_diff_rpm, -trim);
+            const float desired_steer_trim = steer_diff_rpm + heading_trim + sync_trim;
+            const float max_steer_step = SPEED_STEER_SLEW_RPM_PER_S * seconds;
+            steer_trim_prev += limit_float(desired_steer_trim - steer_trim_prev,
+                                           -max_steer_step, max_steer_step);
+            const float ref_a = wheel_reference(pid_a.reference_rpm, target_a, steer_trim_prev, 0.0f);
+            const float ref_b = wheel_reference(pid_b.reference_rpm, target_b, -steer_trim_prev, 0.0f);
             if (!speed_pid_step(&pid_a, &ff_a, ref_a, speed.filtered_rpm_1,
                                 seconds, speed_config.deadzone.a_forward,
                                 speed_config.deadzone.a_reverse) ||

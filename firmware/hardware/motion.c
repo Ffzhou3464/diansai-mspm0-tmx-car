@@ -8,7 +8,7 @@
 #define MOTION_PI 3.14159265358979323846f
 #define MOVE_CLOSE_MM 30.0f
 #define MOVE_STOP_MM 4.0f
-#define MOVE_OVERSHOOT_MM 12.0f
+#define MOVE_OVERSHOOT_MM 6.0f
 #define MOVE_START_SPEED_CMS 3.0f
 #define MOVE_ACCEL_CMS2 35.0f
 #define MOVE_DECEL_MMS2 240.0f
@@ -32,7 +32,7 @@
 #define TRACK_CORNER_TIMEOUT_MS 3000.0f
 #define MOVE_SETTLE_US 150000U
 #define TURN_SETTLE_US 150000U
-#define GRAY_MAX_AGE_US 50000U
+#define GRAY_MAX_AGE_US 25000U
 #define IMU_MAX_AGE_US 100000U
 #define WHEEL_CIRCUMFERENCE_MM (MOTION_PI * (float)ENCODER_WHEEL_DIAMETER_MM)
 
@@ -519,7 +519,7 @@ bool Motion_StartTrackEx(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint3
     track_corner_has_imu = false;
     track_corner_advance_yaw_deg = 0.0f;
     track_corner_advance_has_imu = false;
-    begin_task(MOTION_MODE_TRACK, (int32_t)stop_junctions, now_us, 0U);
+    begin_task(MOTION_MODE_TRACK, (int32_t)stop_junctions, now_us, 25000U * 1000U);
     return true;
 }
 
@@ -751,7 +751,10 @@ static void update_distance(const MotorSpeedSample *sample, float gz_dps, uint32
             settling = false;
         } else {
             set_targets_zero();
-            if (now_us - settle_started_us >= MOVE_SETTLE_US) {
+            const float avg_rpm = 0.5f * (sample->speed.filtered_rpm_1 + sample->speed.filtered_rpm_2);
+            if (now_us - settle_started_us >= MOVE_SETTLE_US &&
+                fabsf(avg_rpm) < 2.0f &&
+                (!odometry.heading_valid || !isfinite(gz_dps) || fabsf(gz_dps) < 5.0f)) {
                 finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
             }
             return;
@@ -1122,7 +1125,15 @@ static void update_track(const MotorSpeedSample *sample, float current_yaw_deg, 
         (int32_t)track_stop_junctions - task.progress;
 
     if (track_stop_junctions != 0U && result.junction_count >= track_stop_junctions) {
-        finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
+        if (!settling) {
+            settling = true;
+            settle_started_us = sample->speed.time_us;
+        }
+        apply_track_drive(0.0f, 0.0f, TRACK_SLEW_ONLINE_RPM_S, dt_s);
+        const float avg_rpm = 0.5f * (sample->speed.filtered_rpm_1 + sample->speed.filtered_rpm_2);
+        if (sample->speed.time_us - settle_started_us >= MOVE_SETTLE_US && fabsf(avg_rpm) < 2.0f) {
+            finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
+        }
         return;
     }
 
@@ -1147,7 +1158,9 @@ static void update_track(const MotorSpeedSample *sample, float current_yaw_deg, 
 
     track_corner_cooldown_ms = fminf(1000.0f, track_corner_cooldown_ms + dt_ms);
     if ((track_flags_cfg & TRACK_FLAG_CORNER_90) != 0U &&
-        result.corner_dir != 0 && track_corner_cooldown_ms >= TRACK_CORNER_COOLDOWN_MS) {
+        result.corner_dir != 0 && track_corner_cooldown_ms >= TRACK_CORNER_COOLDOWN_MS &&
+        result.segment == LINE_TRACK_SEG_STRAIGHT &&
+        (!imu_valid || fabsf(gz_dps) < 10.0f)) {
         track_corner_sign = result.corner_dir;
         if (track_corner_advance_mm <= 0.0f) {
             const bool has_imu = imu_valid && isfinite(current_yaw_deg);
@@ -1182,6 +1195,10 @@ static void update_track(const MotorSpeedSample *sample, float current_yaw_deg, 
     }
 
     const float center_rpm = track_base_rpm * result.speed_scale;
+    if (result.active_count == 0U) {
+        const float lost_lim = 0.45f * center_rpm;
+        result.diff_rpm = clamp_f(result.diff_rpm, -lost_lim, lost_lim);
+    }
     const float effective_base = fminf(center_rpm,
         fmaxf(0.0f, track_rpm_limit - fabsf(result.diff_rpm)));
     float target_a = effective_base + track_steer_sign * result.diff_rpm;
@@ -1227,7 +1244,10 @@ static void update_arc(const MotorSpeedSample *sample, float yaw_deg, float gz_d
             settling = false;
         } else {
             set_targets_zero();
-            if (now_us - settle_started_us >= MOVE_SETTLE_US) {
+            const float avg_rpm = 0.5f * (sample->speed.filtered_rpm_1 + sample->speed.filtered_rpm_2);
+            if (now_us - settle_started_us >= MOVE_SETTLE_US &&
+                fabsf(avg_rpm) < 2.0f &&
+                (!odometry.heading_valid || !isfinite(gz_dps) || fabsf(gz_dps) < 5.0f)) {
                 finish(MOTION_STATE_DONE, MOTION_REASON_NONE);
             }
             return;
@@ -1284,7 +1304,7 @@ static void update_arc(const MotorSpeedSample *sample, float yaw_deg, float gz_d
 static bool task_timed_out(uint32_t now_us)
 {
     return (task.mode == MOTION_MODE_DISTANCE || task.mode == MOTION_MODE_TURN ||
-            task.mode == MOTION_MODE_ARC) &&
+            task.mode == MOTION_MODE_ARC || task.mode == MOTION_MODE_TRACK) &&
            now_us - started_us >= timeout_us;
 }
 

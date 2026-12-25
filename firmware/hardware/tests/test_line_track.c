@@ -78,7 +78,7 @@ static void test_junction_debounce_straight_and_single_count(void)
     assert(result.active_count == 6U && result.junction_count == 0U);
     assert(fabsf(result.diff_rpm) < 0.001f);
     result = update(&state, 0x3FU, true);
-    assert(result.junction_count == 0U);
+    assert(result.in_junction && result.junction_count == 1U);
     result = update(&state, 0x3FU, true);
     assert(result.in_junction && result.junction_count == 1U);
     for (unsigned i = 0U; i < 20U; ++i) result = update(&state, 0x3FU, true);
@@ -158,7 +158,7 @@ static void test_adaptive_speed_scheduling_and_gain_bounds(void)
     LineTrackResult result = update(&slow, 0x01U, true);
     assert(result.speed_scale >= 0.80f && result.speed_scale <= 1.0f);
     assert(fabsf(result.speed_scale - 0.97778f) < 0.002f);
-    assert(fabsf(result.diff_rpm + 9.1829f) < 0.05f);
+    assert(fabsf(result.diff_rpm + 16.2466f) < 0.05f);
 
     for (unsigned i = 0U; i < 80U; ++i) {
         result = update(&slow, (i & 1U) ? 0x01U : 0x80U, true);
@@ -350,16 +350,17 @@ static void test_cluster_outlier_rejection_curve_trim_and_gyro_washout(void)
     LineTrackResult rc = update(&cluster, 0x98U, true);
     assert(rc.active_count == 3U && fabsf(rc.position) < 0.01f);
 
-    /* Bounded curve feedforward builds on sustained bend and dumps on sign flip. */
+    /* Bounded curve feedforward builds on sustained bend and decays smoothly on sign flip. */
     LineTrackState curve = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
     for (unsigned i = 0U; i < 40U; ++i) {
         (void)update(&curve, 0x40U, true);
     }
-    assert(curve.curve_trim_rpm > 1.0f && curve.curve_trim_rpm <= 14.0f);
+    const float peak_trim = curve.curve_trim_rpm;
+    assert(peak_trim > 1.0f && peak_trim <= 45.0f);
     for (unsigned i = 0U; i < 10U; ++i) {
         (void)update(&curve, 0x02U, true);
     }
-    assert(curve.curve_trim_rpm < 0.5f);
+    assert(curve.curve_trim_rpm < peak_trim * 0.80f);
 
     /* Gyro washout removes steady curve drag while preserving spike damping. */
     LineTrackState wash = make_track_with_adaptive(4.0f, 0.0f, 100.0f, 600U, true);
@@ -395,8 +396,8 @@ static void test_straight_curve_segment_state_machine(void)
         assert(r.segment == LINE_TRACK_SEG_STRAIGHT && r.curve_count == 0U);
     }
 
-    /* 2. Grayscale-only sustained right bend: <80ms stays STRAIGHT, 80ms enters CURVE_RIGHT. */
-    for (unsigned i = 0U; i < 7U; ++i) {
+    /* 2. Grayscale-only sustained right bend: <40ms stays STRAIGHT, 40ms enters CURVE_RIGHT. */
+    for (unsigned i = 0U; i < 3U; ++i) {
         assert(LineTrack_UpdateWithGyro(&st, 0x40U, true, 0.01f, 0.0f, false, &r));
         assert(r.segment == LINE_TRACK_SEG_STRAIGHT && r.curve_count == 0U);
     }

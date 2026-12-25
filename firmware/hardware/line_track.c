@@ -2,7 +2,7 @@
 
 #include <math.h>
 
-#define LINE_TRACK_JUNCTION_ENTER_MS 30.0f
+#define LINE_TRACK_JUNCTION_ENTER_MS 15.0f
 #define LINE_TRACK_JUNCTION_EXIT_MS 50.0f
 #define LINE_TRACK_MAX_DPOS 12.0f
 #define LINE_TRACK_D_FILTER_S 0.030f
@@ -12,12 +12,12 @@
 #define LINE_TRACK_GZ_WASHOUT_S 0.25f
 #define LINE_TRACK_CURVE_TRIM_MAX_RPM 14.0f
 #define LINE_TRACK_GYRO_KD_RPM_PER_DPS 0.06f
-#define LINE_TRACK_SEG_GZ_TAU_S 0.080f
+#define LINE_TRACK_SEG_GZ_TAU_S 0.040f
 #define LINE_TRACK_SEG_GZ_ENTER_DPS 18.0f
 #define LINE_TRACK_SEG_GZ_EXIT_DPS 10.0f
 #define LINE_TRACK_SEG_POS_ENTER 0.85f
 #define LINE_TRACK_SEG_POS_EXIT 0.45f
-#define LINE_TRACK_SEG_ENTER_MS 80.0f
+#define LINE_TRACK_SEG_ENTER_MS 40.0f
 #define LINE_TRACK_SEG_EXIT_MS 120.0f
 #define LINE_TRACK_MAX_DT_S 0.10f
 #define LINE_TRACK_OSC_STABLE_MAX 0.20f
@@ -207,11 +207,13 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
 
     const int8_t prev_valid_sign = state->last_valid_sign;
     if (active_count == 0U) {
+        const float decay = fmaxf(0.0f, 1.0f - dt_s / 0.30f);
         state->lost_elapsed_ms += dt_ms;
         state->derivative_valid = false;
         state->center_dwell_s = 0.0f;
-        state->smooth_gz_dps = 0.0f;
-        state->curve_trim_rpm = 0.0f;
+        state->smooth_gz_dps *= decay;
+        state->curve_trim_rpm *= decay;
+        state->filtered_d_pos *= decay;
     } else {
         state->lost_elapsed_ms = 0.0f;
         if (active_count <= 5U) {
@@ -273,17 +275,25 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
     float speed_scale = 1.0f;
     if (active_count == 0U) {
         update_segment_state(state, active_count, state->last_valid_position, have_imu, dt_ms);
-        diff_rpm = state->config.kp_rpm_per_unit * 2.5f * (float)state->last_valid_sign;
+        const float speed_ratio = state->config.adaptive
+            ? clamp(30.0f / state->config.speed_cms, 0.75f, 1.15f) : 1.0f;
+        int8_t recover_sign = state->last_valid_sign;
+        if (recover_sign == 0 && have_imu && fabsf(state->seg_gz_dps) > 1.0f) {
+            recover_sign = state->seg_gz_dps > 0.0f ? 1 : -1;
+        }
+        diff_rpm = state->config.kp_rpm_per_unit * 2.5f * speed_ratio * (float)recover_sign;
         if (have_imu) {
             diff_rpm -= line_track_gyro_kd * aligned_gz_dps;
         }
         speed_scale = 0.5f;
     } else if (active_count >= 6U) {
+        const float decay = fmaxf(0.0f, 1.0f - dt_s / 0.30f);
         update_segment_state(state, active_count, state->last_valid_position, have_imu, dt_ms);
         state->derivative_valid = false;
         state->center_dwell_s = 0.0f;
-        state->smooth_gz_dps = 0.0f;
-        state->curve_trim_rpm = 0.0f;
+        state->smooth_gz_dps *= decay;
+        state->curve_trim_rpm *= decay;
+        state->filtered_d_pos *= decay;
         if (state->config.adaptive) speed_scale = 0.85f;
         /* 路口内灰度无线位信息，仅用陀螺阻尼抓住偏航角速度，延续路口前的航向。 */
         if (have_imu) {
@@ -325,7 +335,7 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
         float gyro_kd_eff = line_track_gyro_kd;
         float gz_for_damping = aligned_gz_dps;
         if (state->config.adaptive) {
-            const float speed_ratio = clamp(state->config.speed_cms / 30.0f, 0.65f, 1.50f);
+            const float speed_ratio = clamp(30.0f / state->config.speed_cms, 0.75f, 1.15f);
             const float norm_err = clamp(fabsf(position) / 3.5f, 0.0f, 1.0f);
             /* 比较连续有效线位，丢线或穿越路口后的首帧不计作左右振荡。 */
             const int8_t cur_sign = position > 0.0f ? 1 : (position < 0.0f ? -1 : 0);
@@ -386,10 +396,18 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
             gyro_kd_eff = line_track_gyro_kd * (1.0f + 0.80f * state->oscillation_level);
             if (fabsf(position) < 0.25f) d_pos *= 0.5f;
             speed_scale = clamp(1.0f - 0.20f * state->smooth_abs_err, 0.80f, 1.0f);
-            const float trim_limit = fminf(state->config.max_diff_rpm * 0.28f,
-                                           LINE_TRACK_CURVE_TRIM_MAX_RPM);
+            const float trim_limit = state->config.max_diff_rpm * 0.45f;
+            const int8_t seg_sign = (state->segment == LINE_TRACK_SEG_CURVE_LEFT) ? -1
+                : ((state->segment == LINE_TRACK_SEG_CURVE_RIGHT) ? 1 : 0);
+            if (seg_sign != 0 && seg_sign != state->last_curve_sign) {
+                const float mem = seg_sign < 0 ? state->curve_trim_mem_left : state->curve_trim_mem_right;
+                if (mem * (float)seg_sign > fabsf(state->curve_trim_rpm)) {
+                    state->curve_trim_rpm = clamp(mem, -trim_limit, trim_limit);
+                }
+            }
+            state->last_curve_sign = seg_sign;
             if (!state->derivative_valid || state->oscillation_level >= LINE_TRACK_OSC_STABLE_MAX) {
-                state->curve_trim_rpm *= fmaxf(0.0f, 1.0f - dt_s / 0.12f);
+                state->curve_trim_rpm *= fmaxf(0.0f, 1.0f - dt_s / 0.30f);
             } else if (fabsf(control_pos) >= 0.35f) {
                 if (control_pos * state->curve_trim_rpm < 0.0f) {
                     state->curve_trim_rpm *= fmaxf(0.0f, 1.0f - dt_s / 0.08f);
@@ -398,6 +416,10 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
                 state->curve_trim_rpm = clamp(
                     state->curve_trim_rpm + ki_curve * control_pos * dt_s,
                     -trim_limit, trim_limit);
+                if (stable_curve) {
+                    if (control_pos < 0.0f) state->curve_trim_mem_left = state->curve_trim_rpm;
+                    else state->curve_trim_mem_right = state->curve_trim_rpm;
+                }
             } else {
                 state->curve_trim_rpm *= fmaxf(0.0f, 1.0f - dt_s / 0.35f);
             }

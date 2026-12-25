@@ -47,6 +47,8 @@ typedef struct {
     float center_dwell_s;
     float smooth_gz_dps;
     float curve_trim_rpm;
+    float curve_trim_mem_left;
+    float curve_trim_mem_right;
     float last_valid_position;
     float lost_elapsed_ms;
     float junction_enter_ms;
@@ -62,6 +64,7 @@ typedef struct {
     LineTrackSegment segment;
     LineTrackSegment seg_candidate;
     int8_t last_valid_sign;
+    int8_t last_curve_sign;
     int8_t corner_candidate_dir;
     bool derivative_valid;
     bool in_junction;

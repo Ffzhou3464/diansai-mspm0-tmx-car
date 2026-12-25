@@ -294,7 +294,7 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
         motion_telemetry_service(now, line, capacity);
         return;
     }
-    const bool gray_valid = latest_gray_valid && (uint32_t)(now - latest_gray_us) <= 50000U;
+    const bool gray_valid = latest_gray_valid && (uint32_t)(now - latest_gray_us) <= 25000U;
     Motion_OnSample(&sample, imu.yaw_continuous_deg, imu.gyro_dps[2],
                     imu.attitude_losses, imu_valid, latest_gray_bits, gray_valid);
     motion_telemetry_service(now, line, capacity);
@@ -785,7 +785,7 @@ int main(void)
             }
         }
         Oled_Poll(&oled, now);
-        if (motor_ready) motor_telemetry_service(now, line, sizeof line);
+        if (motor_ready) motor_telemetry_service(micros(), line, sizeof line);
         if (imu.ready && (uint32_t)(now - last_imu) >= 20000U) {
             last_imu += ((uint32_t)(now - last_imu) / 20000U) * 20000U;
             uint16_t n = imu660rb_format_telemetry(&imu, sequence, line, sizeof line);

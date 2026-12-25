@@ -190,10 +190,9 @@ static void test_move_settle_hysteresis_and_low_speed_nudge(void)
     for (unsigned i = 0; i < 100U && target_a != 0.0f; ++i, now += 10000U)
         sample(now, 25, 25, 0.0f, 0.0f, 0U, true);
     assert(target_a == 0.0f && Motion_IsRunning());
-    for (unsigned i = 0; i < 3U; ++i, now += 10000U) {
-        sample(now, 20, 20, 0.0f, 0.0f, 0U, true);
-        assert(target_a == 0.0f);
-    }
+    sample(now, 20, 20, 0.0f, 0.0f, 0U, true);
+    assert(target_a == 0.0f);
+    now += 10000U;
     sample(now, 20, 20, 0.0f, 0.0f, 0U, true);
     assert(target_a < 0.0f && target_b < 0.0f);
 }
@@ -486,7 +485,7 @@ static void test_track_junction_debounce_and_auto_stop(void)
     assert(Motion_ReadTrack(&track) && !track.in_junction);
 
     test_gray_bits = 0x3FU;
-    for (unsigned i = 0; i < 3U && Motion_IsRunning(); ++i, now += 10000U)
+    for (unsigned i = 0; i < 25U && Motion_IsRunning(); ++i, now += 10000U)
         sample(now, 0, 0, 0.0f, 0.0f, 0U, false);
     MotionTaskInfo task;
     assert(Motion_ReadTask(&task));
@@ -605,7 +604,7 @@ static void test_sequence_runs_move_wait_turn_and_track(void)
     test_gray_bits = 0x18U;
     sample(now += 10000U, 0, 0, 90.0f, 0.0f, 0U, true);
     test_gray_bits = 0x3FU;
-    for (unsigned i = 0U; i < 6U && Motion_IsRunning(); ++i, now += 10000U)
+    for (unsigned i = 0U; i < 25U && Motion_IsRunning(); ++i, now += 10000U)
         sample(now, 0, 0, 90.0f, 0.0f, 0U, true);
     const MotionSeqInfo done = sequence_info();
     assert(done.state == MOTION_SEQ_DONE && done.current_step == 4U &&
