@@ -12,13 +12,100 @@ FRAME_LEN = 8
 
 
 def compute_adaptive_gray_threshold(bg_median, offset=55, min_thr=115, max_thr=220):
-    """Derive bright steel-ball grayscale lower threshold from ROI background median."""
+    """Derive bright steel-ball grayscale lower threshold from narrow beam-band background."""
     thr = int(round(float(bg_median) + float(offset)))
     if thr < int(min_thr):
         thr = int(min_thr)
     elif thr > int(max_thr):
         thr = int(max_thr)
     return thr
+
+
+def compute_beam_bg_roi(p_left, p_right, img_w=320, img_h=240, half_band_px=12):
+    """Compute a tight clipped ROI around the beam segment so floor pixels do not bias thresholds."""
+    x0 = int(min(p_left[0], p_right[0])) - int(half_band_px)
+    x1 = int(max(p_left[0], p_right[0])) + int(half_band_px)
+    y0 = int(min(p_left[1], p_right[1])) - int(half_band_px)
+    y1 = int(max(p_left[1], p_right[1])) + int(half_band_px)
+    if x0 < 0:
+        x0 = 0
+    if y0 < 0:
+        y0 = 0
+    if x1 > int(img_w):
+        x1 = int(img_w)
+    if y1 > int(img_h):
+        y1 = int(img_h)
+    w = x1 - x0
+    h = y1 - y0
+    if w < 1:
+        w = 1
+    if h < 1:
+        h = 1
+    return (x0, y0, w, h)
+
+
+def compute_subpixel_centroid(get_pixel, rect, floor_luma, img_w=320, img_h=240, pad=1):
+    """Compute intensity-weighted sub-pixel centroid inside a padded blob bounding box."""
+    rx, ry, rw, rh = int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3])
+    if rw <= 0 or rh <= 0:
+        return float(rx), float(ry)
+    x0 = max(0, rx - int(pad))
+    y0 = max(0, ry - int(pad))
+    x1 = min(int(img_w), rx + rw + int(pad))
+    y1 = min(int(img_h), ry + rh + int(pad))
+    step = 2 if (rw * rh > 400) else 1
+    floor_v = float(floor_luma)
+    sum_w = 0.0
+    sum_x = 0.0
+    sum_y = 0.0
+    for y in range(y0, y1, step):
+        for x in range(x0, x1, step):
+            val = float(get_pixel(x, y))
+            if val > floor_v:
+                wt = val - floor_v
+                sum_w += wt
+                sum_x += wt * float(x)
+                sum_y += wt * float(y)
+    if sum_w <= 0.0:
+        return float(rx) + float(rw) * 0.5, float(ry) + float(rh) * 0.5
+    return sum_x / sum_w, sum_y / sum_w
+
+
+def sample_beam_surround_luma(
+    get_pixel,
+    cx,
+    cy,
+    half_span_px,
+    calibrator,
+    img_w=320,
+    img_h=240,
+    margins=(3.0, 6.0),
+):
+    """Sample background luma strictly along the beam axis outside the blob to reject floor glare."""
+    ux = calibrator.dx / calibrator.beam_len_px
+    uy = calibrator.dy / calibrator.beam_len_px
+    max_x = int(img_w) - 1
+    max_y = int(img_h) - 1
+    samples = []
+    for margin in margins:
+        dist = float(half_span_px) + float(margin)
+        for sign in (-1.0, 1.0):
+            sx = int(round(float(cx) + sign * dist * ux))
+            sy = int(round(float(cy) + sign * dist * uy))
+            if sx < 0:
+                sx = 0
+            elif sx > max_x:
+                sx = max_x
+            if sy < 0:
+                sy = 0
+            elif sy > max_y:
+                sy = max_y
+            samples.append(float(get_pixel(sx, sy)))
+    if not samples:
+        return 0.0
+    samples.sort()
+    # Second-smallest tolerates an endstop/floor on one side when the ball is at +/-125 mm.
+    return samples[1] if len(samples) >= 2 else samples[0]
 
 
 def load_beam_calibration(path, defaults):
@@ -135,13 +222,15 @@ def select_steel_ball_candidate(
     perp_slope_px_per_mm=0.35,
     min_area=20,
     max_area=2500,
-    max_aspect_ratio=1.6,
-    min_fill_ratio=0.45,
+    max_aspect_ratio=1.8,
+    min_fill_ratio=0.38,
     min_mean_luma=80.0,
     max_mean_luma=255.0,
+    min_contrast=35.0,
+    max_surround_luma=150.0,
     prev_pos_mm=None,
 ):
-    """Select the best bright steel ball on matte black tape using roundness and fan envelope."""
+    """Select the best bright steel ball on matte black tape using roundness, contrast, and fan envelope."""
     best = None
     best_score = -1e9
     for c in candidates:
@@ -163,6 +252,16 @@ def select_steel_ball_candidate(
             luma = float(mean_luma)
             if luma < min_mean_luma or luma > max_mean_luma:
                 continue
+        surround_luma = c.get("surround_luma", None)
+        contrast = None
+        if surround_luma is not None:
+            sur = float(surround_luma)
+            if sur > max_surround_luma:
+                continue
+            if mean_luma is not None:
+                contrast = float(mean_luma) - sur
+                if contrast < min_contrast:
+                    continue
         perp = 0.0
         pos_mm = 0.0
         if calibrator is not None:
@@ -175,6 +274,8 @@ def select_steel_ball_candidate(
         score = fill_ratio * 120.0 - perp * 1.5 - (aspect - 1.0) * 40.0
         if mean_luma is not None:
             score += float(mean_luma) * 0.10
+        if contrast is not None:
+            score += contrast * 0.25
         if prev_pos_mm is not None and calibrator is not None:
             score -= abs(pos_mm - prev_pos_mm) * 0.5
         if score > best_score:
@@ -187,31 +288,85 @@ def select_steel_ball_candidate(
 
 
 class BallTracker:
-    """Temporal jump rejection and short hold-over for lost ball frames."""
+    """Lightweight alpha-beta tracker with jump rejection and predictive hold-over."""
 
-    def __init__(self, max_jump_mm=45.0, max_hold_frames=2):
+    def __init__(
+        self,
+        max_jump_mm=45.0,
+        max_hold_frames=2,
+        alpha=0.75,
+        beta=0.25,
+        vel_decay=0.85,
+        default_dt_s=1.0 / 60.0,
+        half_len_mm=125.0,
+    ):
         self.max_jump_mm = float(max_jump_mm)
         self.max_hold_frames = int(max_hold_frames)
+        self.alpha = float(alpha)
+        self.beta = float(beta)
+        self.vel_decay = float(vel_decay)
+        self.default_dt_s = float(default_dt_s)
+        self.half_len_mm = float(half_len_mm)
         self.last_valid_mm = 0.0
+        self.vel_mm_s = 0.0
         self.has_lock = False
         self.lost_count = 0
 
-    def update(self, measured_mm):
+    def _safe_dt(self, dt_s):
+        dt = self.default_dt_s if dt_s is None else float(dt_s)
+        if dt < 0.005:
+            return 0.005
+        if dt > 0.10:
+            return 0.10
+        return dt
+
+    def _clamp_pos(self, pos_mm):
+        if pos_mm > self.half_len_mm:
+            return self.half_len_mm
+        if pos_mm < -self.half_len_mm:
+            return -self.half_len_mm
+        return pos_mm
+
+    def update(self, measured_mm, dt_s=None):
+        dt = self._safe_dt(dt_s)
         if measured_mm is not None:
             m = float(measured_mm)
+            if not self.has_lock:
+                self.last_valid_mm = m
+                self.vel_mm_s = 0.0
+                self.has_lock = True
+                self.lost_count = 0
+                return m, True
+            pred = self.last_valid_mm + self.vel_mm_s * dt
             jump_limit = self.max_jump_mm * (1 + self.lost_count)
-            if self.has_lock and abs(m - self.last_valid_mm) > jump_limit:
-                return self._handle_miss()
-            self.last_valid_mm = m
-            self.has_lock = True
+            if abs(m - pred) > jump_limit:
+                return self._handle_miss(dt)
+            if self.lost_count > 0 and abs(m - pred) > self.max_jump_mm:
+                self.last_valid_mm = self._clamp_pos(m)
+                self.vel_mm_s = 0.0
+                self.lost_count = 0
+                return self.last_valid_mm, True
+            residual = m - pred
+            pos = self._clamp_pos(pred + self.alpha * residual)
+            vel = self.vel_mm_s + (self.beta / dt) * residual
+            if vel > 1500.0:
+                vel = 1500.0
+            elif vel < -1500.0:
+                vel = -1500.0
+            self.last_valid_mm = pos
+            self.vel_mm_s = vel
             self.lost_count = 0
-            return m, True
-        return self._handle_miss()
+            return pos, True
+        return self._handle_miss(dt)
 
-    def _handle_miss(self):
+    def _handle_miss(self, dt):
         if self.has_lock and self.lost_count < self.max_hold_frames:
             self.lost_count += 1
-            return self.last_valid_mm, True
+            pred = self._clamp_pos(self.last_valid_mm + self.vel_mm_s * dt)
+            self.vel_mm_s *= self.vel_decay
+            self.last_valid_mm = pred
+            return pred, True
         self.has_lock = False
         self.lost_count = 0
+        self.vel_mm_s = 0.0
         return 0.0, False

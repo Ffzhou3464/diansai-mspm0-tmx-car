@@ -181,9 +181,11 @@ int32_t BallBalance_Step(BallBalance *bb, const BallBalanceInput *in)
         if (had_prev_vis) {
             if (!use_new_frame_dt || in->vis_is_new_frame) {
                 const float vel_dt = use_new_frame_dt
-                    ? ((isfinite(in->vis_dt_s) && in->vis_dt_s > 0.001f) ? in->vis_dt_s : dt_s)
+                    ? ((isfinite(in->vis_dt_s) && in->vis_dt_s >= BALL_BALANCE_MIN_VIS_DT_S) ? in->vis_dt_s : dt_s)
                     : dt_s;
-                const float raw_vel = (pos_eff_mm - bb->prev_pos_mm) / vel_dt;
+                const float raw_vel = clamp_f((pos_eff_mm - bb->prev_pos_mm) / vel_dt,
+                                              -BALL_BALANCE_MAX_VEL_MMS,
+                                              BALL_BALANCE_MAX_VEL_MMS);
                 bb->vel_filt_mm_s += BALL_BALANCE_VEL_ALPHA * (raw_vel - bb->vel_filt_mm_s);
                 bb->prev_pos_mm = pos_eff_mm;
             }

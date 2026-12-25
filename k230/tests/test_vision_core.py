@@ -5,11 +5,14 @@ import struct
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from vision_core import (  # noqa: E402
-    BeamCalibrator,
     BallTracker,
+    BeamCalibrator,
     compute_adaptive_gray_threshold,
+    compute_beam_bg_roi,
+    compute_subpixel_centroid,
     load_beam_calibration,
     pack_ball_frame,
+    sample_beam_surround_luma,
     select_steel_ball_candidate,
 )
 
@@ -115,3 +118,72 @@ def test_load_beam_calibration_valid_and_fallback(tmp_path):
     assert loaded["p_center"] == (162, 106)
     assert loaded["p_right"] == (305, 107)
     assert loaded["gray_low"] == 145
+
+
+def test_compute_beam_bg_roi_narrow_band_and_clipping():
+    roi = compute_beam_bg_roi((20, 120), (300, 120), img_w=320, img_h=240, half_band_px=12)
+    assert roi == (8, 108, 304, 24)
+    clipped = compute_beam_bg_roi((2, 4), (318, 236), img_w=320, img_h=240, half_band_px=12)
+    assert clipped == (0, 0, 320, 240)
+
+
+def test_subpixel_centroid_beats_integer_precision():
+    # Asymmetric bright spot centered right of x=100 (weighted mean ~100.333, 120.0).
+    buf = {}
+    for y in range(118, 123):
+        for x in range(98, 103):
+            buf[(x, y)] = 30
+    buf[(100, 120)] = 200  # w = 100
+    buf[(101, 120)] = 150  # w = 50
+    cx, cy = compute_subpixel_centroid(lambda x, y: buf.get((x, y), 30), (99, 119, 3, 3), 100)
+    assert abs(cx - (100.0 + 50.0 / 150.0)) < 1e-4
+    assert abs(cy - 120.0) < 1e-4
+
+
+def test_sample_beam_surround_luma_along_axis():
+    cal = BeamCalibrator((20, 120), (300, 120), half_len_mm=125.0)
+    # Mid-beam ball on dark matte tape (luma 35) surrounded by bright floor above/below (220).
+    def mid_pixel(x, y):
+        return 35 if abs(y - 120) <= 2 else 220
+
+    assert sample_beam_surround_luma(mid_pixel, 160, 120, 6.0, cal) == 35.0
+
+    # Endstop ball: right side (x > 296) hits bright floor (230), left side stays dark tape (40).
+    def end_pixel(x, y):
+        return 230 if x > 296 else 40
+
+    assert sample_beam_surround_luma(end_pixel, 294, 120, 6.0, cal) == 40.0
+
+
+def test_select_steel_ball_rejects_bright_floor_surround_and_accepts_crescent():
+    cal = BeamCalibrator((20, 120), (300, 120), half_len_mm=125.0)
+    candidates = [
+        # Bright glare spot sitting on white floor (high surround_luma) must be rejected.
+        {"cx": 160, "cy": 120, "area": 140, "w": 12, "h": 12, "mean_luma": 245.0, "surround_luma": 200.0},
+        # True steel ball with crescent specular highlight (aspect 1.75, fill 0.42) on dark tape.
+        {"cx": 180, "cy": 120, "area": 72, "w": 14, "h": 8, "mean_luma": 215.0, "surround_luma": 40.0},
+    ]
+    best = select_steel_ball_candidate(candidates, calibrator=cal)
+    assert best is not None
+    assert best["cx"] == 180
+
+
+def test_ball_tracker_alpha_beta_predicts_on_brief_miss():
+    tracker = BallTracker(max_jump_mm=45.0, max_hold_frames=2, alpha=0.75, beta=0.25, vel_decay=0.85)
+    dt = 0.02
+    pos0, valid0 = tracker.update(0.0, dt_s=dt)
+    assert valid0 and pos0 == 0.0
+    pos1, valid1 = tracker.update(4.0, dt_s=dt)
+    assert valid1 and pos1 > 2.5 and tracker.vel_mm_s > 0.0
+    pos2, valid2 = tracker.update(8.0, dt_s=dt)
+    assert valid2 and pos2 > pos1
+    vel_before_drop = tracker.vel_mm_s
+
+    # Single dropped frame must predict forward rather than freezing stale position.
+    pred, valid_drop = tracker.update(None, dt_s=dt)
+    assert valid_drop and pred > pos2
+    assert abs(tracker.vel_mm_s - vel_before_drop * 0.85) < 1e-4
+
+    # Re-acquisition continues smoothly from predicted position.
+    pos_reacq, valid_reacq = tracker.update(pred + 2.0, dt_s=dt)
+    assert valid_reacq and pos_reacq > pred

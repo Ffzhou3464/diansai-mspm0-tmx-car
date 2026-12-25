@@ -5,23 +5,12 @@
 
 static uint8_t g_tx[64];
 static size_t g_tx_len;
-
 static uint32_t g_mock_now_us;
-static uint32_t g_last_delay_us;
-static unsigned g_delay_calls;
 
 static uint32_t mock_now_us(void *ctx)
 {
     (void)ctx;
     return g_mock_now_us;
-}
-
-static void mock_delay_us(void *ctx, uint32_t us)
-{
-    (void)ctx;
-    g_last_delay_us = us;
-    ++g_delay_calls;
-    g_mock_now_us += us;
 }
 
 static bool mock_uart_write(void *ctx, const uint8_t *data, size_t len)
@@ -38,6 +27,7 @@ int main(void)
     ZdtX42s dev;
     ZdtX42sPort port = {.uart_write = mock_uart_write, .ctx = NULL};
     ZdtX42s_Init(&dev, &port, NULL);
+    assert(dev.config.pulses_per_rev == 12800U);
 
     /* Enable */
     assert(ZdtX42s_SetEnable(&dev, true));
@@ -54,64 +44,104 @@ int main(void)
     const uint8_t exp_save[5] = {0x01U, 0x93U, 0x88U, 0x01U, 0x6BU};
     assert(g_tx_len == 5U && memcmp(g_tx, exp_save, 5U) == 0);
 
-    /* Fast pos init */
-    assert(ZdtX42s_FastPosInit(&dev, 300U, 10U, true));
-    assert(g_tx_len == 8U && g_tx[0] == 0x01U && g_tx[1] == 0xF1U && g_tx[7] == 0x6BU);
+    /* Position profile sets local RAM state without emitting a UART frame. */
+    uint32_t tx_before_prof = dev.tx_ok;
+    assert(ZdtX42s_SetPosProfile(&dev, 300U, 200U, true));
+    assert(dev.pos_ready && dev.tx_ok == tx_before_prof);
 
-    /* Move +18.00 deg -> clamped to default +10.00 deg (+89 pulses). */
-    assert(ZdtX42s_FastPosMoveCdeg(&dev, 1800));
+    /* Move +18.00 deg -> clamped to +10.00 deg (+356 pulses @ 12800 PPR = 0x00000164). */
+    assert(ZdtX42s_PosMoveCdeg(&dev, 1800));
     assert(dev.last_clamped);
     assert(dev.last_target_cdeg == 1000);
-    assert(dev.last_pulses == 89);
-    const uint8_t exp_move[7] = {0x01U, 0xFCU, 0x00U, 0x00U, 0x00U, 0x59U, 0x6BU};
-    assert(g_tx_len == 7U && memcmp(g_tx, exp_move, 7U) == 0);
+    assert(dev.last_pulses == 356);
+    const uint8_t exp_move_pos[13] = {
+        0x01U, 0xFDU, 0x00U, 0x01U, 0x2CU, 0xC8U,
+        0x00U, 0x00U, 0x01U, 0x64U, 0x01U, 0x00U, 0x6BU,
+    };
+    assert(g_tx_len == 13U && memcmp(g_tx, exp_move_pos, 13U) == 0);
 
-    /* Soft limit clamp: -40.00 deg -> clamped to -10.00 deg (-89 pulses). */
-    assert(ZdtX42s_FastPosMoveCdeg(&dev, -4000));
+    /* Move -40.00 deg -> clamped to -10.00 deg (dir=0x01, unsigned magnitude 0x00000164). */
+    assert(ZdtX42s_PosMoveCdeg(&dev, -4000));
     assert(dev.last_clamped);
     assert(dev.last_target_cdeg == -1000);
-    assert(dev.last_pulses == -89);
-    assert(g_tx_len == 7U && g_tx[1] == 0xFCU && g_tx[6] == 0x6BU);
+    assert(dev.last_pulses == -356);
+    const uint8_t exp_move_neg[13] = {
+        0x01U, 0xFDU, 0x01U, 0x01U, 0x2CU, 0xC8U,
+        0x00U, 0x00U, 0x01U, 0x64U, 0x01U, 0x00U, 0x6BU,
+    };
+    assert(g_tx_len == 13U && memcmp(g_tx, exp_move_neg, 13U) == 0);
 
-    /* Inter-frame gap test: <2 ms delays only remaining delta; >=20 ms skips delay. */
+    /* Non-blocking inter-frame gap queue + latest-position coalescing via Poll. */
     g_mock_now_us = 10000U;
-    g_last_delay_us = 0U;
-    g_delay_calls = 0U;
     ZdtX42s timed_dev;
     ZdtX42sPort timed_port = {
         .uart_write = mock_uart_write,
-        .delay_us = mock_delay_us,
         .now_us = mock_now_us,
         .ctx = NULL,
     };
     ZdtX42s_Init(&timed_dev, &timed_port, NULL);
-    assert(ZdtX42s_FastPosMoveCdeg(&timed_dev, 100));
-    assert(g_delay_calls == 0U);
-    g_mock_now_us = 10500U; /* elapsed = 500 us < 2000 us -> wait 1500 us */
-    assert(ZdtX42s_FastPosMoveCdeg(&timed_dev, 200));
-    assert(g_delay_calls == 1U && g_last_delay_us == 1500U);
-    g_mock_now_us += 20000U; /* elapsed = 20000 us >= 2000 us -> zero wait */
-    assert(ZdtX42s_FastPosMoveCdeg(&timed_dev, 300));
-    assert(g_delay_calls == 1U);
+    assert(ZdtX42s_PosMoveCdeg(&timed_dev, 100));
+    assert(timed_dev.tx_ok == 1U && timed_dev.q_count == 0U);
+    assert(timed_dev.tx_gap_us == 2000U + 13U * 90U);
+
+    g_mock_now_us = 10500U;
+    assert(ZdtX42s_PosMoveCdeg(&timed_dev, 200));
+    assert(timed_dev.tx_ok == 1U && timed_dev.q_count == 1U);
+
+    g_mock_now_us = 11000U;
+    assert(ZdtX42s_PosMoveCdeg(&timed_dev, 300));
+    assert(timed_dev.tx_ok == 1U && timed_dev.q_count == 1U && timed_dev.tx_coalesced == 1U);
+
+    ZdtX42s_Poll(&timed_dev, 13000U); /* elapsed 3000 < 3170 */
+    assert(timed_dev.tx_ok == 1U && timed_dev.q_count == 1U);
+
+    ZdtX42s_Poll(&timed_dev, 13200U); /* elapsed 3200 >= 3170 */
+    assert(timed_dev.tx_ok == 2U && timed_dev.q_count == 0U);
+    assert(timed_dev.last_pulses == ZdtX42s_CdegToPulses(&timed_dev, 300));
+    assert(g_tx_len == 13U && g_tx[1] == 0xFDU && g_tx[2] == 0x00U);
+
+    /* EmergencyStop flushes queued position commands and queues/sends 0xFE 0x98. */
+    g_mock_now_us = 13500U;
+    assert(ZdtX42s_PosMoveCdeg(&timed_dev, 400));
+    assert(timed_dev.q_count == 1U);
+    assert(ZdtX42s_EmergencyStop(&timed_dev));
+    assert(!timed_dev.pos_ready && !timed_dev.has_pos_cmd && timed_dev.q_count == 1U);
+    ZdtX42s_Poll(&timed_dev, 16500U);
+    assert(timed_dev.q_count == 0U);
+    assert(g_tx_len == 5U && g_tx[1] == 0xFEU && g_tx[2] == 0x98U && g_tx[4] == 0x6BU);
 
     /* Dynamic soft limit update and validation */
     assert(!ZdtX42s_SetLimitCdeg(&dev, 1000, 1000));
     assert(!ZdtX42s_SetLimitCdeg(&dev, -3000, 1000));
     assert(ZdtX42s_SetLimitCdeg(&dev, -1500, 1500));
-    assert(ZdtX42s_FastPosMoveCdeg(&dev, 1200));
+    assert(ZdtX42s_PosMoveCdeg(&dev, 1200));
     assert(!dev.last_clamped && dev.last_target_cdeg == 1200);
 
     /* Deduplicated move skips redundant UART frames when target pulses are unchanged */
     uint32_t tx_before = dev.tx_ok;
-    assert(ZdtX42s_FastPosMoveCdegIfChanged(&dev, 1200));
+    assert(ZdtX42s_PosMoveCdegIfChanged(&dev, 1200));
     assert(dev.tx_ok == tx_before);
-    assert(ZdtX42s_FastPosMoveCdegIfChanged(&dev, 1250));
+    assert(ZdtX42s_PosMoveCdegIfChanged(&dev, 1250));
     assert(dev.tx_ok == tx_before + 1U && dev.last_target_cdeg == 1250);
 
-    /* EmergencyStop must invalidate fast_pos_inited so caller re-inits before fast moves */
-    assert(dev.fast_pos_inited);
+    /* EmergencyStop must invalidate pos_ready and has_pos_cmd */
+    assert(dev.pos_ready && dev.has_pos_cmd);
     assert(ZdtX42s_EmergencyStop(&dev));
-    assert(!dev.fast_pos_inited);
+    assert(!dev.pos_ready && !dev.has_pos_cmd);
+
+    /* RX 4-byte Emm_V5 ack parser + resync */
+    const uint8_t rx_ok[4] = {0x01U, 0xFDU, 0x02U, 0x6BU};
+    const uint8_t rx_reached[4] = {0x01U, 0xFDU, 0x9FU, 0x6BU};
+    const uint8_t rx_err[4] = {0x01U, 0xFDU, 0xE2U, 0x6BU};
+    const uint8_t rx_noisy[6] = {0x01U, 0x99U, 0x01U, 0xFDU, 0x02U, 0x6BU};
+    for (size_t i = 0U; i < sizeof rx_ok; ++i) ZdtX42s_FeedRxByte(&dev, rx_ok[i]);
+    assert(dev.rx_ack_ok == 1U);
+    for (size_t i = 0U; i < sizeof rx_reached; ++i) ZdtX42s_FeedRxByte(&dev, rx_reached[i]);
+    assert(dev.rx_reached == 1U);
+    for (size_t i = 0U; i < sizeof rx_err; ++i) ZdtX42s_FeedRxByte(&dev, rx_err[i]);
+    assert(dev.rx_ack_err == 1U && dev.last_rx_err == 0xE2U);
+    for (size_t i = 0U; i < sizeof rx_noisy; ++i) ZdtX42s_FeedRxByte(&dev, rx_noisy[i]);
+    assert(dev.rx_ack_ok == 2U);
 
     printf("test_zdt_x42s PASS\n");
     return 0;

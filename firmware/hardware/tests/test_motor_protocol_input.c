@@ -540,12 +540,13 @@ int main(void)
     receive_line(&protocol, "MCTL,1,7,BALLPID,120,45,1000,1000,3000,0,1\n", 84000U, false);
     assert(strstr(last_reply, "MCTL,1,7,BALLPID,ERR,6") == last_reply);
     receive_line(&protocol, "MCTL,1,8,BALLEN,1\n", 85000U, false);
-    assert(ball.enabled && stepper_tx_count >= 3U);
+    assert(ball.enabled && stepper_tx_count >= 2U && stepper_last_len == 13U &&
+           stepper_last_tx[1] == 0xFDU);
     /* Global STOP must disable ball_balance and emit stepper emergency stop (0xFE 0x98). */
     receive_line(&protocol, "MCTL,1,9,STOP\n", 86000U, false);
-    assert(!ball.enabled && !stepper.fast_pos_inited);
+    assert(!ball.enabled && !stepper.pos_ready);
     assert(stepper_last_len == 5U && stepper_last_tx[1] == 0xFEU && stepper_last_tx[2] == 0x98U);
-    /* BALLEN,0 after STOP must not emit fast-pos move before re-init. */
+    /* BALLEN,0 after STOP must not emit position move before re-init. */
     unsigned tx_before_dis = stepper_tx_count;
     receive_line(&protocol, "MCTL,1,10,BALLEN,0\n", 86500U, false);
     assert(strstr(last_reply, "MCTL,1,10,BALLEN,OK,") == last_reply);

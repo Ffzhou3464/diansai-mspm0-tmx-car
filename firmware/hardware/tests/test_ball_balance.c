@@ -274,6 +274,27 @@ static void test_imu_linear_accel_feedforward_fusion(void)
     assert(cmd > 750 && cmd < 880);
 }
 
+static void test_velocity_spike_clamp_protects_d_term(void)
+{
+    BallBalance bb;
+    BallBalance_Init(&bb, NULL);
+    BallBalance_SetEnabled(&bb, true);
+
+    BallBalanceInput in = {
+        .pos_mm = 0.0f,
+        .vis_valid = true,
+        .vis_is_new_frame = true,
+        .vis_dt_s = 0.005f,
+        .dt_s = 0.005f,
+    };
+    (void)BallBalance_Step(&bb, &in);
+    /* Huge 100 mm jump in 0.005 s (20000 mm/s raw) must be clamped to 1500 mm/s. */
+    in.pos_mm = 100.0f;
+    (void)BallBalance_Step(&bb, &in);
+    assert(bb.vel_filt_mm_s <= BALL_BALANCE_VEL_ALPHA * BALL_BALANCE_MAX_VEL_MMS + 1e-3f);
+    assert(bb.vel_filt_mm_s >= BALL_BALANCE_VEL_ALPHA * BALL_BALANCE_MAX_VEL_MMS - 1e-3f);
+}
+
 int main(void)
 {
     test_defaults_and_enable_safety();
@@ -286,6 +307,7 @@ int main(void)
     test_visual_new_frame_velocity_dt();
     test_fine_band_integral_eliminates_steady_error();
     test_imu_linear_accel_feedforward_fusion();
+    test_velocity_spike_clamp_protects_d_term();
     puts("test_ball_balance PASS");
     return 0;
 }

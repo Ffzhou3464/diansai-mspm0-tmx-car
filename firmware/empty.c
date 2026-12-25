@@ -633,6 +633,7 @@ int main(void)
         uart_service();
         now = micros();
         Vision_Mspm0Poll(&vision_uart, now);
+        ZdtX42s_Mspm0Poll(&stepper_x42s, now);
         if ((uint32_t)(now - last_ui_tick) >= 20000U) {
             const uint32_t ui_elapsed_us = (uint32_t)(now - last_ui_tick);
             last_ui_tick += (ui_elapsed_us / 20000U) * 20000U;
@@ -660,7 +661,7 @@ int main(void)
                 float vis_dt_s = bb_dt_s;
                 if (vis_new && have_vis_prev) {
                     uint32_t du = (uint32_t)(vis_ball.last_frame_us - prev_vis_us);
-                    if (du >= 1000U && du <= 200000U) vis_dt_s = (float)du * 1e-6f;
+                    if (du >= 5000U && du <= 200000U) vis_dt_s = (float)du * 1e-6f;
                 }
                 if (vis_new) {
                     prev_vis_frames = vis_ball.frame_count;
@@ -690,7 +691,7 @@ int main(void)
                     .has_linear_accel = bb_imu_ok,
                 };
                 int32_t cmd_cdeg = BallBalance_Step(&ball_balance, &bb_in);
-                (void)ZdtX42s_FastPosMoveCdegIfChanged(&stepper_x42s, cmd_cdeg);
+                (void)ZdtX42s_PosMoveCdegIfChanged(&stepper_x42s, cmd_cdeg);
             }
         } else {
             have_vis_prev = false;

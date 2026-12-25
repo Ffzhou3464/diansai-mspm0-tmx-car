@@ -330,13 +330,14 @@ static MotorTestError ball_command(MotorTestProtocol *p, MotorTestAction action,
         if (en > 1U) return MCTL_RANGE;
         if (en != 0U) {
             if (!ZdtX42s_SetEnable(p->stepper, true) ||
-                !ZdtX42s_FastPosInit(p->stepper, 300U, 200U, true)) return MCTL_NOT_READY;
+                !ZdtX42s_SetPosProfile(p->stepper, ZDT_X42S_DEFAULT_SPEED_RPM,
+                                       ZDT_X42S_DEFAULT_ACC, true)) return MCTL_NOT_READY;
             BallBalance_SetEnabled(p->ball, true);
-            (void)ZdtX42s_FastPosMoveCdeg(p->stepper, 0);
+            (void)ZdtX42s_PosMoveCdeg(p->stepper, 0);
         } else {
             BallBalance_SetEnabled(p->ball, false);
-            if (p->stepper->enabled && p->stepper->fast_pos_inited) {
-                (void)ZdtX42s_FastPosMoveCdeg(p->stepper, 0);
+            if (p->stepper->enabled && p->stepper->pos_ready) {
+                (void)ZdtX42s_PosMoveCdeg(p->stepper, 0);
             }
         }
         return 0;
@@ -385,9 +386,10 @@ static MotorTestError ball_command(MotorTestProtocol *p, MotorTestAction action,
         if (!signed_integer(fields[4], &angle_cdeg)) return MCTL_BAD_FORMAT;
         if (angle_cdeg < -2500 || angle_cdeg > 2500) return MCTL_RANGE;
         if (!ZdtX42s_SetEnable(p->stepper, true)) return MCTL_NOT_READY;
-        if (!p->stepper->fast_pos_inited &&
-            !ZdtX42s_FastPosInit(p->stepper, 300U, 200U, true)) return MCTL_NOT_READY;
-        return ZdtX42s_FastPosMoveCdeg(p->stepper, angle_cdeg) ? 0 : MCTL_NOT_READY;
+        if (!p->stepper->pos_ready &&
+            !ZdtX42s_SetPosProfile(p->stepper, ZDT_X42S_DEFAULT_SPEED_RPM,
+                                   ZDT_X42S_DEFAULT_ACC, true)) return MCTL_NOT_READY;
+        return ZdtX42s_PosMoveCdeg(p->stepper, angle_cdeg) ? 0 : MCTL_NOT_READY;
     }
     return MCTL_BAD_ACTION;
 }
