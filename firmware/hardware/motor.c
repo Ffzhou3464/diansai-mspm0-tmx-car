@@ -45,8 +45,8 @@ const MotorConfig Motor_BoardConfig = {
     .bin1 = {GPIOA, DL_GPIO_PIN_23, IOMUX_PINCM53},
     .bin2 = {GPIOB, DL_GPIO_PIN_23, IOMUX_PINCM51},
     .stby = {GPIOA, DL_GPIO_PIN_27, IOMUX_PINCM60},
-    .invert_a = true,
-    .invert_b = true,
+    .invert_a = false,
+    .invert_b = false,
 };
 
 typedef enum {

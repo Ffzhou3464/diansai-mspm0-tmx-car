@@ -16,6 +16,8 @@ const EncoderConfig Encoder_BoardConfig = {
     .e1b = {GPIOB, DL_GPIO_PIN_6, IOMUX_PINCM23},
     .e2a = {GPIOB, DL_GPIO_PIN_2, IOMUX_PINCM15},
     .e2b = {GPIOB, DL_GPIO_PIN_3, IOMUX_PINCM16},
+    .invert_1 = true,
+    .invert_2 = true,
 };
 
 typedef struct {
