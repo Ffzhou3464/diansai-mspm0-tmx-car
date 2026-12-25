@@ -603,6 +603,11 @@ int main(void)
         Vision_Init(&vision_uart, VISION_DEFAULT_TIMEOUT_US);
         Vision_Mspm0Init();
     }
+    /* 中断优先级分层：编码器 GPIO 最高(0)，UART 通信次之(2)。 */
+    NVIC_SetPriority(GPIOA_INT_IRQn, 0U);
+    NVIC_SetPriority(UART_1_INST_INT_IRQN, 2U);
+    NVIC_SetPriority(UART2_INT_IRQn, 2U);
+    NVIC_SetPriority(UART3_INT_IRQn, 2U);
     int length = snprintf(line, sizeof line, "BOOT IMU_CAL_V1 init=%d code=%u\nIERR,1,0,%u,%d\n", init_result,
         (unsigned)imu_cal_error_from_result(init_result), (unsigned)imu_cal_error_from_result(init_result), init_result);
     (void)send_formatted(true, line, sizeof line, length);

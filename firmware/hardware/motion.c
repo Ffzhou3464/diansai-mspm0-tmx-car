@@ -9,7 +9,7 @@
 #define MOVE_CLOSE_MM 30.0f
 #define MOVE_STOP_MM 4.0f
 #define MOVE_OVERSHOOT_MM 12.0f
-#define MOVE_START_SPEED_CMS 8.0f
+#define MOVE_START_SPEED_CMS 3.0f
 #define MOVE_ACCEL_CMS2 35.0f
 #define MOVE_DECEL_MMS2 240.0f
 #define MOVE_STANLEY_K 1.5f
@@ -21,7 +21,7 @@
 #define TRACK_FLAG_RUNWAY_GAP 16U
 #define TRACK_SLEW_ONLINE_RPM_S 240.0f
 #define TRACK_SLEW_LOST_RPM_S 480.0f
-#define TRACK_SOFT_START_CMS 6.0f
+#define TRACK_SOFT_START_CMS 3.0f
 #define TRACK_ACCEL_CMS2 35.0f
 #define TRACK_DECEL_CMS2 90.0f
 #define TRACK_GAP_ENTER_MS 120U
@@ -809,7 +809,8 @@ static void update_distance(const MotorSpeedSample *sample, float gz_dps, uint32
     }
     diff_rpm = slew_limit(move_prev_diff_rpm, diff_rpm, TRACK_SLEW_ONLINE_RPM_S, dt_s);
     move_prev_diff_rpm = diff_rpm;
-    (void)Motor_SpeedSetTargets(direction * rpm + diff_rpm, direction * rpm - diff_rpm);
+    const float eff_rpm = fminf(rpm, fmaxf(0.0f, move_max_rpm - fabsf(diff_rpm)));
+    (void)Motor_SpeedSetTargets(direction * eff_rpm + diff_rpm, direction * eff_rpm - diff_rpm);
 }
 
 static void update_turn(const MotorSpeedSample *sample, float yaw_deg, float gz_dps,
@@ -1276,7 +1277,8 @@ static void update_arc(const MotorSpeedSample *sample, float yaw_deg, float gz_d
     const float diff_rpm = slew_limit(arc_prev_diff_rpm, turn_sign * steer_raw,
                                       TRACK_SLEW_ONLINE_RPM_S, dt_s);
     arc_prev_diff_rpm = diff_rpm;
-    (void)Motor_SpeedSetTargets(rpm + diff_rpm, rpm - diff_rpm);
+    const float eff_rpm = fminf(rpm, fmaxf(0.0f, arc_max_rpm - fabsf(diff_rpm)));
+    (void)Motor_SpeedSetTargets(eff_rpm + diff_rpm, eff_rpm - diff_rpm);
 }
 
 static bool task_timed_out(uint32_t now_us)

@@ -1133,17 +1133,20 @@ static bool speed_pid_step(SpeedPid *pid, const MotorFeedforward *ff, float effe
     }
 
     const float minimum = direction > 0 ? (float)forward_min : (float)reverse_min;
-    const float run_bias = ff->coulomb_ratio * minimum;
+    const float run_bias_scale = limit_float(ref_mag / 3.0f, 0.0f, 1.0f);
+    const float run_bias = run_bias_scale * ff->coulomb_ratio * minimum;
     const float ff_term = run_bias + ff->kv_permille_per_rpm * ref_mag;
     float static_assist = 0.0f;
+    const float abs_measured = fabsf(measured);
     const uint32_t dt_us = (uint32_t)(seconds * 1000000.0f + 0.5f);
-    if (fabsf(measured) < 1.5f && ref_mag >= 3.0f &&
+    if (abs_measured < 4.0f && ref_mag >= 3.0f &&
         pid->stall_assist_us < SPEED_FF_STATIC_ASSIST_MAX_US) {
-        static_assist = (1.0f - ff->coulomb_ratio) * minimum;
+        const float static_fade = 1.0f - abs_measured / 4.0f;
+        static_assist = static_fade * (1.0f - ff->coulomb_ratio) * minimum;
         if (pid->pwm >= 0.90f * minimum) {
             pid->stall_assist_us += dt_us;
         }
-    } else if (fabsf(measured) >= 1.5f) {
+    } else if (abs_measured >= 4.0f) {
         pid->stall_assist_us = 0U;
     }
 

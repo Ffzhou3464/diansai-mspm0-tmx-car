@@ -308,7 +308,7 @@ static void test_move_limit_and_fault_while_settling(void)
     setup();
     config.pid.rpm_limit = 20.0f;
     assert(Motion_StartMove(1000, 100U, 0U));
-    assert(fabsf(start_a - 20.0f) < 0.001f);
+    assert(fabsf(start_a - 3.0f * 600.0f / (3.14159265358979323846f * 65.0f)) < 0.05f);
     /* 20 RPM 下走 1 m 至少需 14.69 秒，不能按未限速的 1 m/s 计算超时。 */
     Motion_Check(6100000U, 0.0f, 0U, true);
     assert(Motion_IsRunning());
@@ -1056,6 +1056,17 @@ static void test_arc_primitive_and_sequence_16_steps(void)
     sample(30000U, 0, 0, 90.0f, 0.0f, 0U, true);
     sample(180000U, 0, 0, 90.0f, 0.0f, 0U, true);
     assert(sequence_info().state == MOTION_SEQ_RUNNING && sequence_info().current_step == 2U);
+    Motion_Abort(MOTION_REASON_STOPPED);
+
+    /* 3.0 cm/s soft start and ARC common-mode yield under large heading error. */
+    setup();
+    assert(Motion_ResetOdometry(0.0f, true));
+    assert(Motion_StartArc(300, 9000, 30, 0U, 0.0f, 0U, true));
+    const float expected_start_rpm = 3.0f * 600.0f / (3.14159265358979323846f * 65.0f);
+    assert(fabsf(start_a - expected_start_rpm) < 0.1f && fabsf(start_b - expected_start_rpm) < 0.1f);
+    const float arc_max_rpm = 30.0f * 600.0f / (3.14159265358979323846f * 65.0f);
+    sample(10000U, 10, 10, -25.0f, 0.0f, 0U, true);
+    assert(target_a <= arc_max_rpm + 0.05f && target_b <= arc_max_rpm + 0.05f);
     Motion_Abort(MOTION_REASON_STOPPED);
 }
 
