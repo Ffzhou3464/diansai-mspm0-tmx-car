@@ -11,6 +11,7 @@
 #include "hardware/zdt_x42s.h"
 #include "hardware/vision_uart.h"
 #include "hardware/ball_balance.h"
+#include "hardware/h24_mission.h"
 #include "motor_test_protocol.h"
 #include <math.h>
 #include <stdio.h>
@@ -40,6 +41,8 @@ static BoardIndicator board_indicator;
 static ZdtX42s stepper_x42s;
 static VisionUart vision_uart;
 static BallBalance ball_balance;
+static H24Mission h24_mission;
+static uint32_t last_h24_step_us;
 
 static int send_formatted(bool high, const char *line, size_t capacity, int length);
 
@@ -294,7 +297,7 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
         motion_telemetry_service(now, line, capacity);
         return;
     }
-    const bool gray_valid = latest_gray_valid && (uint32_t)(now - latest_gray_us) <= 25000U;
+    const bool gray_valid = latest_gray_valid && (uint32_t)(now - latest_gray_us) <= 35000U;
     Motion_OnSample(&sample, imu.yaw_continuous_deg, imu.gyro_dps[2],
                     imu.attitude_losses, imu_valid, latest_gray_bits, gray_valid);
     motion_telemetry_service(now, line, capacity);
@@ -434,6 +437,41 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
     }
 }
 
+static void h24_handle_line(const char *cmd, uint32_t now)
+{
+    unsigned task = 0U, speed = H24_DEFAULT_SPEED_CMS;
+    if (strcmp(cmd, "STOP") == 0) {
+        H24_Stop(&h24_mission, H24_FAIL_STOPPED);
+        Motion_Abort(MOTION_REASON_STOPPED);
+        Motor_SpeedStop();
+        (void)send_line(NULL, "H24,STOP,OK\n", 12U);
+        return;
+    }
+    int matched = sscanf(cmd, "H24,%u,%u", &task, &speed);
+    if (matched < 1) {
+        (void)send_line(NULL, "H24,ERR,FORMAT\n", 15U);
+        return;
+    }
+    MotionOdometry odom = {0};
+    (void)Motion_ReadOdometry(&odom);
+    if (Motion_IsRunning() || !motion_imu_ready(now)) {
+        (void)send_line(NULL, "H24,ERR,NOT_READY\n", 18U);
+        return;
+    }
+    if (!H24_Start(&h24_mission, (uint8_t)task, (uint8_t)speed,
+                   imu.yaw_continuous_deg, odom.dist_mm, true, now)) {
+        (void)send_line(NULL, "H24,ERR,RANGE\n", 14U);
+        return;
+    }
+    Motor_SpeedSetHeadingHoldEnabled(false);
+    (void)Motor_SpeedSetTargets(0.0f, 0.0f);
+    (void)Motor_SpeedStart(now);
+    last_h24_step_us = now;
+    char reply[32];
+    int n = snprintf(reply, sizeof reply, "H24,OK,%u,%u\n", task, speed);
+    if (n > 0 && (size_t)n < sizeof reply) (void)send_line(NULL, reply, (size_t)n);
+}
+
 static void uart_service(void)
 {
     /* TX is drained by UART_1_INST_IRQHandler; foreground handles RX recovery and commands. */
@@ -452,6 +490,9 @@ static void uart_service(void)
     static bool discard_line;
     static bool line_start = true;
     static bool motor_line;
+    static bool h24_line;
+    static char h24_buf[32];
+    static unsigned h24_len;
     if (fault) {
         MotorTest_ResetInput(&motor_protocol);
         Motor_SpeedLinkLost();
@@ -471,10 +512,22 @@ static void uart_service(void)
             if (c == '\n') discard_line = false;
             continue;
         }
-        if (line_start) motor_line = c == 'M';
+        if (line_start) {
+            motor_line = c == 'M';
+            h24_line = c == 'H';
+            if (h24_line) h24_len = 0U;
+        }
         line_start = c == '\n';
         uint32_t now = micros();
-        if (motor_line) {
+        if (h24_line) {
+            if (c == '\n') {
+                h24_buf[h24_len] = '\0';
+                h24_handle_line(h24_buf, now);
+                h24_line = false;
+            } else if (c != '\r' && h24_len < sizeof h24_buf - 1U) {
+                h24_buf[h24_len++] = (char)c;
+            }
+        } else if (motor_line) {
             /* 一次接收可能跨越 Flash 操作，在命令真正执行时检查姿态时效。 */
             if (line_start) {
                 MotorTest_SetImuState(&motor_protocol, imu.yaw_continuous_deg, imu.gyro_dps[2],
@@ -586,6 +639,7 @@ int main(void)
     uart_rx_init();
     motor_ready = motor_ready && Motor_SpeedInit(&boot_speed, micros());
     Motion_Init();
+    H24_Init(&h24_mission);
     {
         uint32_t boot_now = micros();
         OledPort oled_port = Oled_Mspm0Port();
@@ -786,6 +840,47 @@ int main(void)
         }
         Oled_Poll(&oled, now);
         if (motor_ready) motor_telemetry_service(micros(), line, sizeof line);
+        if (motor_ready && H24_IsRunning(&h24_mission)) {
+            uint32_t h24_now = micros();
+            uint32_t du = h24_now - last_h24_step_us;
+            if (du >= 10000U) {
+                last_h24_step_us = h24_now;
+                MotionOdometry odom = {0};
+                (void)Motion_ReadOdometry(&odom);
+                MotorSpeedConfig scfg = {0};
+                (void)Motor_SpeedReadConfig(&scfg);
+                uint8_t gmask = latest_gray_bits;
+                uint8_t gcnt = 0U;
+                float gsum = 0.0f;
+                for (unsigned gi = 0U; gi < 8U; ++gi) {
+                    if ((gmask & (uint8_t)(1U << gi)) != 0U) {
+                        ++gcnt;
+                        gsum += (float)gi - 3.5f;
+                    }
+                }
+                const H24Input h24_in = {
+                    .dist_mm = odom.dist_mm,
+                    .yaw_deg = imu.yaw_continuous_deg,
+                    .gz_dps = imu.gyro_dps[2],
+                    .imu_valid = motion_imu_ready(h24_now),
+                    .gray_active_count = gcnt,
+                    .gray_pos = gcnt > 0U ? (gsum / (float)gcnt) : 0.0f,
+                    .dt_s = (float)du * 1e-6f,
+                    .now_us = h24_now,
+                    .heading_invert = scfg.heading_invert,
+                };
+                H24Output h24_out;
+                H24_Step(&h24_mission, &h24_in, &h24_out);
+                if (h24_out.vertex_pulse) {
+                    BoardIndicator_SetBeep(&board_indicator, IND_BEEP_SHORT, h24_now / 1000U);
+                }
+                if (h24_out.brake) {
+                    Motor_Stop();
+                } else {
+                    (void)Motor_SpeedSetTargets(h24_out.target_rpm_a, h24_out.target_rpm_b);
+                }
+            }
+        }
         if (imu.ready && (uint32_t)(now - last_imu) >= 20000U) {
             last_imu += ((uint32_t)(now - last_imu) / 20000U) * 20000U;
             uint16_t n = imu660rb_format_telemetry(&imu, sequence, line, sizeof line);

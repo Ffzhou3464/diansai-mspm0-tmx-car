@@ -330,7 +330,7 @@ static void test_adaptive_flicker_attenuation_and_center_crossing_oscillation(vo
     assert((r_osc_no_g.diff_rpm - r_osc_g.diff_rpm) >
            (r_calm_no_g.diff_rpm - r_calm_g.diff_rpm) + 0.5f);
 
-    /* Lost line applies gyro rate damping when IMU is valid. */
+    /* Lost line recovery no longer cancels diff_rpm with gyro rate damping. */
     LineTrackState lost_no_g = make_track(4.0f, 0.0f, 100.0f, 600U);
     LineTrackState lost_g = make_track(4.0f, 0.0f, 100.0f, 600U);
     (void)update(&lost_no_g, 0x40U, true);
@@ -338,7 +338,7 @@ static void test_adaptive_flicker_attenuation_and_center_crossing_oscillation(vo
     LineTrackResult rl0, rl1;
     assert(LineTrack_UpdateWithGyro(&lost_no_g, 0U, true, 0.01f, 50.0f, false, &rl0));
     assert(LineTrack_UpdateWithGyro(&lost_g, 0U, true, 0.01f, 50.0f, true, &rl1));
-    assert(rl1.diff_rpm < rl0.diff_rpm - 2.0f);
+    assert(fabsf(rl1.diff_rpm - rl0.diff_rpm) < 0.01f);
 }
 
 static void test_cluster_outlier_rejection_curve_trim_and_gyro_washout(void)

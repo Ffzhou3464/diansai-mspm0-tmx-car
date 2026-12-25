@@ -228,7 +228,9 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
         state->junction_exit_ms = 0.0f;
         if (!state->in_junction) {
             state->junction_enter_ms += dt_ms;
-            if (state->junction_enter_ms >= LINE_TRACK_JUNCTION_ENTER_MS) {
+            const bool in_curve = (state->segment != LINE_TRACK_SEG_STRAIGHT);
+            const bool curve_ok = !in_curve || active_count >= 7U || state->junction_enter_ms >= 25.0f;
+            if (state->junction_enter_ms >= LINE_TRACK_JUNCTION_ENTER_MS && curve_ok) {
                 state->in_junction = true;
                 ++state->result.junction_count;
                 state->junction_enter_ms = 0.0f;
@@ -246,8 +248,7 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
             state->junction_exit_ms = 0.0f;
         }
     } else {
-        state->junction_enter_ms = 0.0f;
-        /* Five active sensors bridge brief gaps while leaving a junction. */
+        /* Five active sensors preserve junction_enter_ms across brief gaps. */
     }
 
     int8_t corner_candidate = 0;
@@ -281,10 +282,10 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
         if (recover_sign == 0 && have_imu && fabsf(state->seg_gz_dps) > 1.0f) {
             recover_sign = state->seg_gz_dps > 0.0f ? 1 : -1;
         }
-        diff_rpm = state->config.kp_rpm_per_unit * 2.5f * speed_ratio * (float)recover_sign;
-        if (have_imu) {
-            diff_rpm -= line_track_gyro_kd * aligned_gz_dps;
-        }
+        const float mem_same = recover_sign < 0 ? fabsf(state->curve_trim_mem_left)
+                             : (recover_sign > 0 ? fabsf(state->curve_trim_mem_right) : 0.0f);
+        const float recover_mag = fmaxf(state->config.kp_rpm_per_unit * 2.5f * speed_ratio, mem_same);
+        diff_rpm = recover_mag * (float)recover_sign;
         speed_scale = 0.5f;
     } else if (active_count >= 6U) {
         const float decay = fmaxf(0.0f, 1.0f - dt_s / 0.30f);
@@ -396,14 +397,12 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
             gyro_kd_eff = line_track_gyro_kd * (1.0f + 0.80f * state->oscillation_level);
             if (fabsf(position) < 0.25f) d_pos *= 0.5f;
             speed_scale = clamp(1.0f - 0.20f * state->smooth_abs_err, 0.80f, 1.0f);
-            const float trim_limit = state->config.max_diff_rpm * 0.45f;
+            const float trim_limit = fminf(state->config.max_diff_rpm * 0.45f, 28.0f);
             const int8_t seg_sign = (state->segment == LINE_TRACK_SEG_CURVE_LEFT) ? -1
                 : ((state->segment == LINE_TRACK_SEG_CURVE_RIGHT) ? 1 : 0);
             if (seg_sign != 0 && seg_sign != state->last_curve_sign) {
                 const float mem = seg_sign < 0 ? state->curve_trim_mem_left : state->curve_trim_mem_right;
-                if (mem * (float)seg_sign > fabsf(state->curve_trim_rpm)) {
-                    state->curve_trim_rpm = clamp(mem, -trim_limit, trim_limit);
-                }
+                state->curve_trim_rpm = clamp(mem, -trim_limit, trim_limit);
             }
             state->last_curve_sign = seg_sign;
             if (!state->derivative_valid || state->oscillation_level >= LINE_TRACK_OSC_STABLE_MAX) {
@@ -412,13 +411,13 @@ bool LineTrack_UpdateWithGyro(LineTrackState *state, uint8_t gray_bits, bool act
                 if (control_pos * state->curve_trim_rpm < 0.0f) {
                     state->curve_trim_rpm *= fmaxf(0.0f, 1.0f - dt_s / 0.08f);
                 }
-                const float ki_curve = 0.45f * state->config.kp_rpm_per_unit * speed_ratio;
+                const float ki_curve = 0.45f * state->config.kp_rpm_per_unit;
                 state->curve_trim_rpm = clamp(
                     state->curve_trim_rpm + ki_curve * control_pos * dt_s,
                     -trim_limit, trim_limit);
                 if (stable_curve) {
-                    if (control_pos < 0.0f) state->curve_trim_mem_left = state->curve_trim_rpm;
-                    else state->curve_trim_mem_right = state->curve_trim_rpm;
+                    if (seg_sign < 0) state->curve_trim_mem_left = state->curve_trim_rpm;
+                    else if (seg_sign > 0) state->curve_trim_mem_right = state->curve_trim_rpm;
                 }
             } else {
                 state->curve_trim_rpm *= fmaxf(0.0f, 1.0f - dt_s / 0.35f);

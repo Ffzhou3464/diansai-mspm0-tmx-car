@@ -197,6 +197,9 @@ static void test_travel_reverse_keepalive_encoder_and_stop(void)
     encoder_status = ENCODER_SPEED_GAP;
     now_us += ENCODER_SPEED_PERIOD_US;
     assert(Motor_SpeedUpdate(now_us, &sample));
+    assert(read_step().state == MOTOR_STEP_ID_RUNNING);
+    now_us += ENCODER_SPEED_PERIOD_US;
+    assert(Motor_SpeedUpdate(now_us, &sample));
     info = read_step();
     assert(info.state == MOTOR_STEP_ID_FAILED);
     assert(info.fail_reason == MOTOR_STEP_ID_REASON_ENCODER_FAULT);
@@ -238,6 +241,7 @@ static void test_feedforward_update_threshold(void)
     assert(read_step().state == MOTOR_STEP_ID_DONE);
     assert(Motor_SpeedGetFeedforward(&kv_a, &kv_b));
     assert(kv_a == 2800U && kv_b == 2800U);
+    Motor_SpeedStop();
     assert(!Motor_SpeedSetFeedforward(299U, 2800U));
     assert(!Motor_SpeedSetFeedforward(2800U, 8001U));
     assert(Motor_SpeedSetFeedforward(300U, 8000U));

@@ -363,8 +363,7 @@ static float enc_sync_trim_prev;
 static float steer_diff_rpm;
 static float steer_trim_prev;
 static uint8_t enc_invalid_streak;
-static float step_id_p1_sum_a, step_id_p1_sum_b, step_id_p2_sum_a, step_id_p2_sum_b;
-static uint32_t step_id_p1_cnt, step_id_p2_cnt;
+static uint8_t enc_gap_streak;
 static MotorDeadzoneProbeInfo deadzone_probe;
 static int32_t deadzone_progress;
 static uint32_t deadzone_last_step_us, deadzone_wait_started_us, deadzone_last_encoder_us;
@@ -499,6 +498,7 @@ bool Motor_SpeedInit(const MotorSpeedConfig *config, uint32_t now_us)
     steer_diff_rpm = 0.0f;
     steer_trim_prev = 0.0f;
     enc_invalid_streak = 0U;
+    enc_gap_streak = 0U;
     deadzone_probe = (MotorDeadzoneProbeInfo){.state = MOTOR_DZ_PROBE_IDLE};
     deadzone_progress = 0;
     deadzone_zero_frames = deadzone_limit_periods = 0U;
@@ -581,8 +581,8 @@ bool Motor_DeadzoneProbeRead(MotorDeadzoneProbeInfo *probe)
 static void step_id_finish(MotorStepIdState state, MotorStepIdFailure reason)
 {
     if (!step_id_running()) return;
-    Motor_SetSpeed(0, 0);
-    Motor_Enable(false);
+    /* P1: STEPID 结束改为 TB6612 短路制动，不再自由滑行。 */
+    Motor_Stop();
     step_id.state = state;
     step_id.fail_reason = reason;
     step_id_telemetry_pending = true;
@@ -615,8 +615,6 @@ bool Motor_StepIdStart(uint32_t now_us, uint16_t base_delta, uint16_t step_delta
         .step_t_us = 0U,
     };
     step_id_progress_a = step_id_progress_b = 0;
-    step_id_p1_sum_a = step_id_p1_sum_b = step_id_p2_sum_a = step_id_p2_sum_b = 0.0f;
-    step_id_p1_cnt = step_id_p2_cnt = 0U;
     step_id_started_us = now_us;
     step_id_last_encoder_us = latest_speed.speed.time_us;
     step_id_telemetry_pending = true;
@@ -776,8 +774,10 @@ bool Motor_SpeedSetDeadzone(const MotorDeadzone *deadzone)
 bool Motor_SpeedSetEncoder(const EncoderSpeedConfig *config, bool invert_a, bool invert_b, uint32_t now_us)
 {
     if (!speed_initialized || enabled || !config ||
-        !isfinite(config->counts_per_rev_1) || config->counts_per_rev_1 < 1.0f ||
-        !isfinite(config->counts_per_rev_2) || config->counts_per_rev_2 < 1.0f) {
+        !isfinite(config->counts_per_rev_1) || config->counts_per_rev_1 < 1200.0f ||
+        config->counts_per_rev_1 > 2400.0f ||
+        !isfinite(config->counts_per_rev_2) || config->counts_per_rev_2 < 1200.0f ||
+        config->counts_per_rev_2 > 2400.0f) {
         return false;
     }
     if (!Encoder_SpeedInit(config, now_us)) {
@@ -1002,6 +1002,8 @@ void Motor_SpeedStop(void)
     steer_diff_rpm = 0.0f;
     steer_trim_prev = 0.0f;
     enc_invalid_streak = 0U;
+    enc_gap_streak = 0U;
+    speed_fault = MOTOR_SPEED_FAULT_NONE;
 }
 
 static void speed_stop_with_fault(MotorSpeedFault fault)
@@ -1031,6 +1033,7 @@ static void speed_stop_with_fault(MotorSpeedFault fault)
     steer_diff_rpm = 0.0f;
     steer_trim_prev = 0.0f;
     enc_invalid_streak = 0U;
+    enc_gap_streak = 0U;
     speed_fault = fault;
 }
 
@@ -1069,7 +1072,7 @@ bool Motor_SpeedKeepAlive(uint32_t now_us)
     return true;
 }
 
-static bool feedback_timed_out(SpeedPid *pid, int32_t delta, uint32_t elapsed)
+static bool feedback_timed_out(SpeedPid *pid, int32_t delta, uint32_t elapsed, float ref_mag)
 {
     /* 以刚结束的采样周期实际驱动方向为准，含共模为零的原地转向。 */
     int direction = pid->duty == 0 ? 0 : pid->control_direction;
@@ -1090,7 +1093,8 @@ static bool feedback_timed_out(SpeedPid *pid, int32_t delta, uint32_t elapsed)
     }
     pid->feedback_progress = progress < INT32_MIN ? INT32_MIN : (int32_t)progress;
     pid->feedback_wait_us += elapsed;
-    return pid->feedback_wait_us >= FEEDBACK_TIMEOUT_US;
+    const uint32_t timeout_limit = ref_mag < 3.0f ? 2000000U : FEEDBACK_TIMEOUT_US;
+    return pid->feedback_wait_us >= timeout_limit;
 }
 
 static float ramp_reference(float current, float requested, float raw, float filtered, float seconds)
@@ -1189,7 +1193,7 @@ static bool speed_pid_step(SpeedPid *pid, const MotorFeedforward *ff, float effe
                 pid->stall_assist_us += dt_us;
             }
             pid->stall_cooldown_us = 0U;
-        } else if (abs_measured < 1.0f) {
+        } else if (abs_measured < 4.0f && fabsf(ref_mag - measured) >= 2.0f) {
             pid->stall_cooldown_us += dt_us;
             if (pid->stall_cooldown_us >= SPEED_FF_STATIC_COOLDOWN_US) {
                 pid->stall_assist_us = 0U;
@@ -1375,15 +1379,6 @@ static void step_id_update(uint32_t now_us, const EncoderSpeedSample *speed)
         return;
     }
 
-    if (step_id.phase == 1U && now_us - step_id_started_us >= 250000U) {
-        step_id_p1_sum_a += speed->filtered_rpm_1;
-        step_id_p1_sum_b += speed->filtered_rpm_2;
-        ++step_id_p1_cnt;
-    } else if (step_id.phase == 2U && now_us - step_id.step_t_us >= 550000U) {
-        step_id_p2_sum_a += speed->filtered_rpm_1;
-        step_id_p2_sum_b += speed->filtered_rpm_2;
-        ++step_id_p2_cnt;
-    }
     if (step_id.phase == 1U && now_us - step_id_started_us >= 400000U) {
         step_id.phase = 2U;
         step_id.step_t_us = now_us;
@@ -1443,17 +1438,41 @@ bool Motor_SpeedUpdate(uint32_t now_us, MotorSpeedSample *sample)
         return publish_probe_if_pending(sample, status);
     }
     if (deadzone_probe_running()) {
-        if (status != ENCODER_SPEED_READY) {
+        if (status == ENCODER_SPEED_INVALID_TRANSITION) {
+            if (++enc_invalid_streak >= 3U ||
+                speed.delta_1 > 8 || speed.delta_1 < -8 ||
+                speed.delta_2 > 8 || speed.delta_2 < -8) {
+                deadzone_probe_finish(MOTOR_DZ_PROBE_FAILED, MOTOR_DZ_PROBE_REASON_ENCODER_FAULT);
+            }
+        } else if (status == ENCODER_SPEED_GAP) {
+            if (++enc_gap_streak >= 2U) {
+                deadzone_probe_finish(MOTOR_DZ_PROBE_FAILED, MOTOR_DZ_PROBE_REASON_ENCODER_FAULT);
+            }
+        } else if (status != ENCODER_SPEED_READY) {
             deadzone_probe_finish(MOTOR_DZ_PROBE_FAILED, MOTOR_DZ_PROBE_REASON_ENCODER_FAULT);
         } else {
+            enc_invalid_streak = 0U;
+            enc_gap_streak = 0U;
             deadzone_last_encoder_us = speed.time_us;
             deadzone_probe_update(now_us, &speed);
         }
     }
     if (step_id_running()) {
-        if (status != ENCODER_SPEED_READY) {
+        if (status == ENCODER_SPEED_INVALID_TRANSITION) {
+            if (++enc_invalid_streak >= 3U ||
+                speed.delta_1 > 8 || speed.delta_1 < -8 ||
+                speed.delta_2 > 8 || speed.delta_2 < -8) {
+                step_id_finish(MOTOR_STEP_ID_FAILED, MOTOR_STEP_ID_REASON_ENCODER_FAULT);
+            }
+        } else if (status == ENCODER_SPEED_GAP) {
+            if (++enc_gap_streak >= 2U) {
+                step_id_finish(MOTOR_STEP_ID_FAILED, MOTOR_STEP_ID_REASON_ENCODER_FAULT);
+            }
+        } else if (status != ENCODER_SPEED_READY) {
             step_id_finish(MOTOR_STEP_ID_FAILED, MOTOR_STEP_ID_REASON_ENCODER_FAULT);
         } else {
+            enc_invalid_streak = 0U;
+            enc_gap_streak = 0U;
             step_id_last_encoder_us = speed.time_us;
             step_id_update(now_us, &speed);
         }
@@ -1469,16 +1488,18 @@ bool Motor_SpeedUpdate(uint32_t now_us, MotorSpeedSample *sample)
     if (speed_running) {
         float seconds = (float)speed.interval_us * 0.000001f;
         if (status == ENCODER_SPEED_INVALID_TRANSITION) {
-            if (++enc_invalid_streak >= 3U) {
+            if (speed.delta_1 > 8 || speed.delta_1 < -8 ||
+                speed.delta_2 > 8 || speed.delta_2 < -8 ||
+                ++enc_invalid_streak >= 3U) {
                 speed_stop_with_fault(MOTOR_SPEED_FAULT_ENCODER);
             }
         } else if (status != ENCODER_SPEED_READY) {
             enc_invalid_streak = 0U;
             speed_stop_with_fault(MOTOR_SPEED_FAULT_SAMPLE_GAP);
-        } else if (feedback_timed_out(&pid_a, speed.delta_1, speed.interval_us)) {
+        } else if (feedback_timed_out(&pid_a, speed.delta_1, speed.interval_us, fabsf(pid_a.reference_rpm))) {
             enc_invalid_streak = 0U;
             speed_stop_with_fault(MOTOR_SPEED_FAULT_FEEDBACK_A);
-        } else if (feedback_timed_out(&pid_b, speed.delta_2, speed.interval_us)) {
+        } else if (feedback_timed_out(&pid_b, speed.delta_2, speed.interval_us, fabsf(pid_b.reference_rpm))) {
             enc_invalid_streak = 0U;
             speed_stop_with_fault(MOTOR_SPEED_FAULT_FEEDBACK_B);
         } else if (heading_mode == MOTOR_HEADING_HOLD &&

@@ -18,6 +18,7 @@ $tests = @(
     @{Name='zdt-x42s'; Defines=@('ZDT_X42S_HOST_TEST'); Sources=@((Join-Path $project 'hardware/zdt_x42s.c'),(Join-Path $project 'hardware/tests/test_zdt_x42s.c'))},
     @{Name='vision-uart'; Defines=@('VISION_UART_HOST_TEST'); Sources=@((Join-Path $project 'hardware/vision_uart.c'),(Join-Path $project 'hardware/tests/test_vision_uart.c'))},
     @{Name='ball-balance'; Defines=@('BALL_BALANCE_HOST_TEST'); Sources=@((Join-Path $project 'hardware/ball_balance.c'),(Join-Path $project 'hardware/tests/test_ball_balance.c'))},
+    @{Name='h24-mission'; Defines=@('H24_MISSION_HOST_TEST'); Sources=@((Join-Path $project 'hardware/h24_mission.c'),(Join-Path $project 'hardware/tests/test_h24_mission.c'))},
     @{Name='oled-ssd1306'; Defines=@('OLED_SSD1306_HOST_TEST'); Sources=@((Join-Path $project 'hardware/oled_ssd1306.c'),(Join-Path $project 'hardware/tests/test_oled_ssd1306.c'))}
 )
 foreach ($test in $tests) {

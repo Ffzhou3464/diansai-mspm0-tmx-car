@@ -332,8 +332,8 @@ static void test_steering_reversal_slews_through_zero(void)
         }
     }
     assert(stopped && sample.duty_a < 0 && sample.duty_b > 0);
-    /* Zero common-mode speed still requires feedback during a pivot. */
-    for (unsigned i = 0; i < 52U && sample.running; ++i) sample = update(0.0f, true, 0);
+    /* Zero common-mode speed still requires feedback during a pivot (2000 ms at low ref). */
+    for (unsigned i = 0; i < 210U && sample.running; ++i) sample = update(0.0f, true, 0);
     assert(!sample.running && sample.fault == MOTOR_SPEED_FAULT_FEEDBACK_A);
     assert(sample.duty_a == 0 && sample.duty_b == 0);
 }

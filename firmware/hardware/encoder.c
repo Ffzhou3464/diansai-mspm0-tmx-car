@@ -409,9 +409,17 @@ EncoderSpeedStatus Encoder_SpeedUpdate(uint32_t now_us, EncoderSpeedSample *samp
                    current.invalid_2 != previous_snapshot.invalid_2;
     previous_snapshot = current;
     previous_us = now_us;
-    if (elapsed > ENCODER_SPEED_MAX_GAP_US || invalid) {
+    if (elapsed > ENCODER_SPEED_MAX_GAP_US) {
         reset_speed_state();
-        return invalid ? ENCODER_SPEED_INVALID_TRANSITION : ENCODER_SPEED_GAP;
+        return ENCODER_SPEED_GAP;
+    }
+    if (invalid) {
+        /* 单帧小毛刺跳过更新并保留 M/T 滤波状态，异常大跳变(>8)立即清滤波状态。 */
+        if (sample->delta_1 > 8 || sample->delta_1 < -8 ||
+            sample->delta_2 > 8 || sample->delta_2 < -8) {
+            reset_speed_state();
+        }
+        return ENCODER_SPEED_INVALID_TRANSITION;
     }
 
     const float inv_elapsed = 1.0f / (float)elapsed;

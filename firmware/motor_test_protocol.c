@@ -189,7 +189,7 @@ static MotorTestError write_encoder(MotorTestProtocol *p, const char *const *f,
     if (!number(f[4], &a) || !number(f[5], &b) || !number(f[6], &ia) || !number(f[7], &ib)) {
         return MCTL_BAD_FORMAT;
     }
-    if (a < 100U || a > 10000U || b < 100U || b > 10000U || ia > 1U || ib > 1U) {
+    if (a < 1200U || a > 2400U || b < 1200U || b > 2400U || ia > 1U || ib > 1U) {
         return MCTL_RANGE;
     }
     c->encoder.counts_per_rev_1 = (float)a;
