@@ -11,9 +11,7 @@
 #define H24_DIAG_BLIND_MM         1350.0f
 #define H24_DIAG_MAX_MM           1850.0f
 #define H24_ARC_EXIT_MIN_MM       1200.0f
-#define H24_ARC_EXIT_YAW_TOL_DEG  12.0f
-#define H24_ARC_COMPAT_MIN_MM     1000.0f
-#define H24_ARC_COMPAT_LOST_MS    45.0f
+#define H24_ARC_EXIT_YAW_TOL_DEG  5.0f
 #define H24_ALIGN_TOL_DEG         4.0f
 #define H24_ALIGN_TIMEOUT_MS      1200U
 #define H24_LINE_DEBOUNCE_MS      15.0f
@@ -22,6 +20,9 @@
 #define H24_MIN_SPEED_CMS         15U
 #define H24_MAX_SPEED_CMS         45U
 #define H24_CURVE_TRIM_PRESET_RPM 12.0f
+#define H24_STRAIGHT_DECEL_MM     300.0f
+#define H24_STRAIGHT_CREEP_CMS    8.0f
+#define H24_IMU_FAIL_STREAK_LIMIT 3U
 
 typedef enum {
     H24_STATE_IDLE = 0,
@@ -56,6 +57,7 @@ typedef struct {
     uint8_t lap_index;     /* 0..laps_target-1 */
     uint8_t laps_target;   /* 1 or 4 */
     uint8_t vertex_count;  /* 1 / 4 / 4 / 16 */
+    uint8_t imu_fail_streak;
     float yaw0_deg;
     float target_yaw_deg;
     float seg_start_dist_mm;

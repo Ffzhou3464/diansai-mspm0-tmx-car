@@ -102,7 +102,7 @@ void H24_Init(H24Mission *m)
 bool H24_Start(H24Mission *m, uint8_t task_id, uint8_t speed_cms,
                float yaw_deg, float dist_mm, bool imu_ready, uint32_t now_us)
 {
-    if (!m || task_id < 1U || task_id > 4U ||
+    if (!m || m->state == H24_STATE_RUNNING || task_id < 1U || task_id > 4U ||
         speed_cms < H24_MIN_SPEED_CMS || speed_cms > H24_MAX_SPEED_CMS ||
         !imu_ready || !isfinite(yaw_deg) || !isfinite(dist_mm)) {
         return false;
@@ -154,10 +154,13 @@ void H24_Step(H24Mission *m, const H24Input *in, H24Output *out)
         return;
     }
     if (!in->imu_valid || !isfinite(in->yaw_deg) || !isfinite(in->gz_dps)) {
-        H24_Stop(m, H24_FAIL_IMU);
+        if (++m->imu_fail_streak >= H24_IMU_FAIL_STREAK_LIMIT) {
+            H24_Stop(m, H24_FAIL_IMU);
+        }
         out->brake = true;
         return;
     }
+    m->imu_fail_streak = 0U;
     if ((uint32_t)(in->now_us - m->task_start_us) >= m->task_timeout_us) {
         H24_Stop(m, H24_FAIL_TIMEOUT);
         out->brake = true;
@@ -178,16 +181,28 @@ void H24_Step(H24Mission *m, const H24Input *in, H24Output *out)
             out->brake = (m->state != H24_STATE_RUNNING);
             return;
         }
+        float speed_cms = (float)m->speed_cms;
+        const float rem = H24_STRAIGHT_MM - seg_dist;
+        if (rem < H24_STRAIGHT_DECEL_MM) {
+            speed_cms = H24_STRAIGHT_CREEP_CMS +
+                (speed_cms - H24_STRAIGHT_CREEP_CMS) * (rem / H24_STRAIGHT_DECEL_MM);
+        }
+        const float s_rpm = cms_to_rpm(speed_cms);
         const float steer = turn_sign * clampf(0.8f * yaw_err - 0.12f * in->gz_dps, -18.0f, 18.0f);
-        out->target_rpm_a = base_rpm + steer;
-        out->target_rpm_b = base_rpm - steer;
+        out->target_rpm_a = s_rpm + steer;
+        out->target_rpm_b = s_rpm - steer;
         return;
     }
 
     if (m->sub_state == H24_SUB_ALIGN) {
         const uint32_t align_ms = (uint32_t)(in->now_us - m->sub_start_us) / 1000U;
-        if (fabsf(yaw_err) <= H24_ALIGN_TOL_DEG || align_ms >= H24_ALIGN_TIMEOUT_MS) {
+        if (fabsf(yaw_err) <= H24_ALIGN_TOL_DEG) {
             enter_sub(m, H24_SUB_DIAG, m->target_yaw_deg, in->dist_mm, in->now_us, 0.0f);
+            return;
+        }
+        if (align_ms >= H24_ALIGN_TIMEOUT_MS) {
+            H24_Stop(m, H24_FAIL_TIMEOUT);
+            out->brake = true;
             return;
         }
         const float turn_rpm = turn_sign * clampf(1.4f * yaw_err - 0.14f * in->gz_dps, -40.0f, 40.0f);
@@ -212,14 +227,10 @@ void H24_Step(H24Mission *m, const H24Input *in, H24Output *out)
         return;
     }
 
-    /* H24_SUB_ARC: 循迹半圆弧，绝对航向出弧 + 兼容全白退出。 */
-    if (in->gray_active_count == 0U) m->lost_ms += dt_ms;
-    else m->lost_ms = 0.0f;
+    /* H24_SUB_ARC: 循迹半圆弧，绝对航向出弧（弧长 >= 1200 mm 且容差 ±5°）。 */
     const bool yaw_exit = seg_dist >= H24_ARC_EXIT_MIN_MM &&
                           fabsf(yaw_err) <= H24_ARC_EXIT_YAW_TOL_DEG;
-    const bool compat_exit = seg_dist >= H24_ARC_COMPAT_MIN_MM &&
-                             m->lost_ms >= H24_ARC_COMPAT_LOST_MS;
-    if (yaw_exit || compat_exit) {
+    if (yaw_exit) {
         advance_leg(m, in->dist_mm, in->now_us, out);
         out->brake = (m->state != H24_STATE_RUNNING);
         return;

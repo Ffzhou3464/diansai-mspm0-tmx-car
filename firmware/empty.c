@@ -439,36 +439,53 @@ static void motor_telemetry_service(uint32_t now, char *line, uint16_t capacity)
 
 static void h24_handle_line(const char *cmd, uint32_t now)
 {
-    unsigned task = 0U, speed = H24_DEFAULT_SPEED_CMS;
-    if (strcmp(cmd, "STOP") == 0) {
-        H24_Stop(&h24_mission, H24_FAIL_STOPPED);
-        Motion_Abort(MOTION_REASON_STOPPED);
-        Motor_SpeedStop();
-        (void)send_line(NULL, "H24,STOP,OK\n", 12U);
-        return;
-    }
-    int matched = sscanf(cmd, "H24,%u,%u", &task, &speed);
-    if (matched < 1) {
+    int task = 0, speed = (int)H24_DEFAULT_SPEED_CMS;
+    char tail = '\0';
+    int matched = sscanf(cmd, "H24,%d,%d%c", &task, &speed, &tail);
+    if (matched == 1) {
+        char check[32];
+        int n0 = snprintf(check, sizeof check, "H24,%d", task);
+        if (n0 <= 0 || strcmp(cmd, check) != 0) {
+            (void)send_line(NULL, "H24,ERR,FORMAT\n", 15U);
+            return;
+        }
+    } else if (matched == 2) {
+        char check[32];
+        int n0 = snprintf(check, sizeof check, "H24,%d,%d", task, speed);
+        if (n0 <= 0 || strcmp(cmd, check) != 0) {
+            (void)send_line(NULL, "H24,ERR,FORMAT\n", 15U);
+            return;
+        }
+    } else {
         (void)send_line(NULL, "H24,ERR,FORMAT\n", 15U);
         return;
     }
+    if (task < 1 || task > 4 || speed < (int)H24_MIN_SPEED_CMS || speed > (int)H24_MAX_SPEED_CMS) {
+        (void)send_line(NULL, "H24,ERR,RANGE\n", 14U);
+        return;
+    }
+    MotorSpeedState sstate = {0};
     MotionOdometry odom = {0};
     (void)Motion_ReadOdometry(&odom);
-    if (Motion_IsRunning() || !motion_imu_ready(now)) {
+    if (H24_IsRunning(&h24_mission) || Motion_IsRunning() ||
+        !Motor_SpeedReadState(now, &sstate) || sstate.running || !motion_imu_ready(now)) {
         (void)send_line(NULL, "H24,ERR,NOT_READY\n", 18U);
+        return;
+    }
+    Motor_SpeedSetHeadingHoldEnabled(false);
+    if (!Motor_SpeedSetTargets(0.0f, 0.0f) || !Motor_SpeedStart(now)) {
+        (void)send_line(NULL, "H24,ERR,START\n", 14U);
         return;
     }
     if (!H24_Start(&h24_mission, (uint8_t)task, (uint8_t)speed,
                    imu.yaw_continuous_deg, odom.dist_mm, true, now)) {
+        Motor_SpeedStop();
         (void)send_line(NULL, "H24,ERR,RANGE\n", 14U);
         return;
     }
-    Motor_SpeedSetHeadingHoldEnabled(false);
-    (void)Motor_SpeedSetTargets(0.0f, 0.0f);
-    (void)Motor_SpeedStart(now);
     last_h24_step_us = now;
     char reply[32];
-    int n = snprintf(reply, sizeof reply, "H24,OK,%u,%u\n", task, speed);
+    int n = snprintf(reply, sizeof reply, "H24,OK,%d,%d\n", task, speed);
     if (n > 0 && (size_t)n < sizeof reply) (void)send_line(NULL, reply, (size_t)n);
 }
 
@@ -495,6 +512,7 @@ static void uart_service(void)
     static unsigned h24_len;
     if (fault) {
         MotorTest_ResetInput(&motor_protocol);
+        H24_Stop(&h24_mission, H24_FAIL_STOPPED);
         Motor_SpeedLinkLost();
         if (motor_ready) {
             cal_chassis_stationary = false;
@@ -842,14 +860,21 @@ int main(void)
         if (motor_ready) motor_telemetry_service(micros(), line, sizeof line);
         if (motor_ready && H24_IsRunning(&h24_mission)) {
             uint32_t h24_now = micros();
-            uint32_t du = h24_now - last_h24_step_us;
-            if (du >= 10000U) {
+            MotorSpeedState hs = {0};
+            if (!Motor_SpeedReadState(h24_now, &hs) || !hs.running ||
+                hs.fault != MOTOR_SPEED_FAULT_NONE) {
+                H24_Stop(&h24_mission, H24_FAIL_STOPPED);
+                (void)Motor_SpeedSetTargets(0.0f, 0.0f);
+                Motor_SpeedStop();
+            } else if ((uint32_t)(h24_now - last_h24_step_us) >= 10000U) {
+                uint32_t du = h24_now - last_h24_step_us;
                 last_h24_step_us = h24_now;
                 MotionOdometry odom = {0};
                 (void)Motion_ReadOdometry(&odom);
                 MotorSpeedConfig scfg = {0};
                 (void)Motor_SpeedReadConfig(&scfg);
-                uint8_t gmask = latest_gray_bits;
+                const bool gfresh = latest_gray_valid && (uint32_t)(h24_now - latest_gray_us) <= 35000U;
+                const uint8_t gmask = gfresh ? latest_gray_bits : 0U;
                 uint8_t gcnt = 0U;
                 float gsum = 0.0f;
                 for (unsigned gi = 0U; gi < 8U; ++gi) {
@@ -874,8 +899,11 @@ int main(void)
                 if (h24_out.vertex_pulse) {
                     BoardIndicator_SetBeep(&board_indicator, IND_BEEP_SHORT, h24_now / 1000U);
                 }
+                BoardIndicator_SetLed(&board_indicator,
+                    h24_out.indicator_on ? IND_LED_ON : IND_LED_BLINK_SLOW, h24_now / 1000U);
                 if (h24_out.brake) {
-                    Motor_Stop();
+                    (void)Motor_SpeedSetTargets(0.0f, 0.0f);
+                    Motor_SpeedStop();
                 } else {
                     (void)Motor_SpeedSetTargets(h24_out.target_rpm_a, h24_out.target_rpm_b);
                 }

@@ -63,6 +63,24 @@ int main(void)
     H24Mission m;
     H24_Init(&m);
     assert(H24_Start(&m, 2U, 32U, 0.0f, 0.0f, true, 0U));
+    /* 重复启动拒绝 */
+    assert(!H24_Start(&m, 2U, 32U, 0.0f, 0.0f, true, 0U));
+    /* 单帧/两帧 IMU 失效不立刻判失败，连续 3 帧才判 FAILED */
+    H24Input bad_imu = {.dist_mm = 0.0f, .yaw_deg = 0.0f, .gz_dps = 0.0f,
+                        .imu_valid = false, .gray_active_count = 0U, .gray_pos = 0.0f,
+                        .dt_s = 0.01f, .now_us = 10000U, .heading_invert = false};
+    H24Output o;
+    H24_Step(&m, &bad_imu, &o);
+    assert(H24_IsRunning(&m) && o.brake);
+    bad_imu.now_us = 20000U;
+    H24_Step(&m, &bad_imu, &o);
+    assert(H24_IsRunning(&m) && o.brake);
+    bad_imu.now_us = 30000U;
+    H24_Step(&m, &bad_imu, &o);
+    assert(m.state == H24_STATE_FAILED && m.fail_reason == H24_FAIL_IMU);
+
+    H24_Init(&m);
+    assert(H24_Start(&m, 2U, 32U, 0.0f, 0.0f, true, 0U));
     H24_Stop(&m, H24_FAIL_STOPPED);
     assert(m.state == H24_STATE_ABORTED && !H24_IsRunning(&m));
     puts("H24 mission tests passed: task 1..4 geometry, vertex cues 1/4/4/16, IMU gate, STOP");

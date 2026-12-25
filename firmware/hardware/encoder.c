@@ -405,8 +405,9 @@ EncoderSpeedStatus Encoder_SpeedUpdate(uint32_t now_us, EncoderSpeedSample *samp
         .delta_1 = Encoder_CountDelta(current.count_1, previous_snapshot.count_1),
         .delta_2 = Encoder_CountDelta(current.count_2, previous_snapshot.count_2),
     };
-    bool invalid = current.invalid_1 != previous_snapshot.invalid_1 ||
-                   current.invalid_2 != previous_snapshot.invalid_2;
+    const uint32_t invalid_delta_1 = current.invalid_1 - previous_snapshot.invalid_1;
+    const uint32_t invalid_delta_2 = current.invalid_2 - previous_snapshot.invalid_2;
+    bool invalid = invalid_delta_1 != 0U || invalid_delta_2 != 0U;
     previous_snapshot = current;
     previous_us = now_us;
     if (elapsed > ENCODER_SPEED_MAX_GAP_US) {
@@ -414,9 +415,8 @@ EncoderSpeedStatus Encoder_SpeedUpdate(uint32_t now_us, EncoderSpeedSample *samp
         return ENCODER_SPEED_GAP;
     }
     if (invalid) {
-        /* 单帧小毛刺跳过更新并保留 M/T 滤波状态，异常大跳变(>8)立即清滤波状态。 */
-        if (sample->delta_1 > 8 || sample->delta_1 < -8 ||
-            sample->delta_2 > 8 || sample->delta_2 < -8) {
+        /* P0-6: 单帧小毛刺跳过更新并保留 M/T 滤波状态；仅 invalid 计数单帧增量 > 8 才清滤波状态。 */
+        if (invalid_delta_1 > 8U || invalid_delta_2 > 8U) {
             reset_speed_state();
         }
         return ENCODER_SPEED_INVALID_TRANSITION;

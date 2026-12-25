@@ -77,6 +77,7 @@ static uint32_t latest_gray_us;
 static bool latest_gray_available;
 static float track_base_rpm, track_rpm_limit, track_steer_sign, track_speed_cms_cfg;
 static float track_common_rpm, track_prev_steer_diff_rpm;
+static float track_start_dist_mm;
 static TrackSubState track_sub_state;
 static float track_gap_target_yaw_deg, track_gap_start_dist_mm;
 static float track_gap_elapsed_ms, track_gap_reacquire_ms;
@@ -507,6 +508,7 @@ bool Motion_StartTrackEx(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint3
     track_flags_cfg = flags;
     track_common_rpm = start_rpm;
     track_prev_steer_diff_rpm = 0.0f;
+    track_start_dist_mm = odometry.dist_mm;
     track_sub_state = TRACK_SUB_NORMAL;
     track_gap_target_yaw_deg = track_gap_start_dist_mm = 0.0f;
     track_gap_elapsed_ms = track_gap_reacquire_ms = 0.0f;
@@ -520,8 +522,9 @@ bool Motion_StartTrackEx(uint32_t speed_cms, uint32_t kp_c, uint32_t kd_c, uint3
     track_corner_has_imu = false;
     track_corner_advance_yaw_deg = 0.0f;
     track_corner_advance_has_imu = false;
-    const float dyn_timeout_ms = (float)stop_junctions *
-        (6140.0f / fmaxf(0.4f * (float)speed_cms, 8.0f) * 1000.0f) + 8000.0f;
+    const uint32_t est_laps = stop_junctions == 0U ? 1U : (stop_junctions > 20U ? 20U : stop_junctions);
+    const float dyn_timeout_ms = (float)est_laps *
+        (614.0f / fmaxf(0.4f * (float)speed_cms, 8.0f) * 1000.0f) + 8000.0f;
     const float track_timeout_ms = fminf(fmaxf(30000.0f, dyn_timeout_ms), 4000000.0f);
     begin_task(MOTION_MODE_TRACK, (int32_t)stop_junctions, now_us,
                (uint32_t)track_timeout_ms * 1000U);
@@ -1207,7 +1210,15 @@ static void update_track(const MotorSpeedSample *sample, float current_yaw_deg, 
         return;
     }
 
-    const float center_rpm = track_base_rpm * result.speed_scale;
+    float center_rpm = track_base_rpm * result.speed_scale;
+    if (track_stop_junctions > 0U && result.junction_count + 1U >= track_stop_junctions) {
+        const float est_total_mm = (float)track_stop_junctions * 6140.0f;
+        const float traveled_mm = fabsf(odometry.dist_mm - track_start_dist_mm);
+        const float rem_mm = est_total_mm - traveled_mm;
+        if (rem_mm < 350.0f) {
+            center_rpm = fminf(center_rpm, cms_to_rpm(10.0f));
+        }
+    }
     if (result.active_count == 0U) {
         const float lost_lim = 0.45f * center_rpm;
         result.diff_rpm = clamp_f(result.diff_rpm, -lost_lim, lost_lim);

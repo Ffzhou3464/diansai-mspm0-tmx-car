@@ -364,6 +364,8 @@ static float steer_diff_rpm;
 static float steer_trim_prev;
 static uint8_t enc_invalid_streak;
 static uint8_t enc_gap_streak;
+static uint32_t prev_enc_invalid_1, prev_enc_invalid_2;
+static bool have_prev_enc_invalid;
 static MotorDeadzoneProbeInfo deadzone_probe;
 static int32_t deadzone_progress;
 static uint32_t deadzone_last_step_us, deadzone_wait_started_us, deadzone_last_encoder_us;
@@ -499,6 +501,8 @@ bool Motor_SpeedInit(const MotorSpeedConfig *config, uint32_t now_us)
     steer_trim_prev = 0.0f;
     enc_invalid_streak = 0U;
     enc_gap_streak = 0U;
+    prev_enc_invalid_1 = prev_enc_invalid_2 = 0U;
+    have_prev_enc_invalid = false;
     deadzone_probe = (MotorDeadzoneProbeInfo){.state = MOTOR_DZ_PROBE_IDLE};
     deadzone_progress = 0;
     deadzone_zero_frames = deadzone_limit_periods = 0U;
@@ -726,9 +730,14 @@ bool Motor_SpeedReadConfig(MotorSpeedConfig *config)
     return true;
 }
 
+static bool setter_allowed(void)
+{
+    return !motion_running() && (!enabled || speed_fault != MOTOR_SPEED_FAULT_NONE);
+}
+
 bool Motor_SpeedSetPid(const MotorSpeedPidConfig *pid)
 {
-    if (!speed_initialized || enabled || !pid || !valid_pid(*pid) ||
+    if (!speed_initialized || !setter_allowed() || !pid || !valid_pid(*pid) ||
         !valid_deadzone(speed_config.deadzone, pid->duty_limit) ||
         fabsf(target_a) > pid->rpm_limit || fabsf(target_b) > pid->rpm_limit) {
         return false;
@@ -751,7 +760,7 @@ bool Motor_SpeedGetFeedforward(uint16_t *kv_a_m, uint16_t *kv_b_m)
 
 bool Motor_SpeedSetFeedforward(uint16_t kv_a_m, uint16_t kv_b_m)
 {
-    if (enabled || motion_running() ||
+    if (!setter_allowed() ||
         kv_a_m < MOTOR_STORE_KV_MIN_M || kv_a_m > MOTOR_STORE_KV_MAX_M ||
         kv_b_m < MOTOR_STORE_KV_MIN_M || kv_b_m > MOTOR_STORE_KV_MAX_M) {
         return false;
@@ -763,7 +772,7 @@ bool Motor_SpeedSetFeedforward(uint16_t kv_a_m, uint16_t kv_b_m)
 
 bool Motor_SpeedSetDeadzone(const MotorDeadzone *deadzone)
 {
-    if (!speed_initialized || enabled || !deadzone ||
+    if (!speed_initialized || !setter_allowed() || !deadzone ||
         !valid_deadzone(*deadzone, speed_config.pid.duty_limit)) {
         return false;
     }
@@ -773,7 +782,7 @@ bool Motor_SpeedSetDeadzone(const MotorDeadzone *deadzone)
 
 bool Motor_SpeedSetEncoder(const EncoderSpeedConfig *config, bool invert_a, bool invert_b, uint32_t now_us)
 {
-    if (!speed_initialized || enabled || !config ||
+    if (!speed_initialized || !setter_allowed() || !config ||
         !isfinite(config->counts_per_rev_1) || config->counts_per_rev_1 < 1200.0f ||
         config->counts_per_rev_1 > 2400.0f ||
         !isfinite(config->counts_per_rev_2) || config->counts_per_rev_2 < 1200.0f ||
@@ -993,6 +1002,8 @@ void Motor_SpeedStop(void)
     }
     pid_a = (SpeedPid){0};
     pid_b = (SpeedPid){0};
+    target_a = 0.0f;
+    target_b = 0.0f;
     heading_integral = 0.0f;
     heading_mode = MOTOR_HEADING_OFF;
     heading_adaptive_reset();
@@ -1024,6 +1035,8 @@ static void speed_stop_with_fault(MotorSpeedFault fault)
     }
     pid_a = (SpeedPid){0};
     pid_b = (SpeedPid){0};
+    target_a = 0.0f;
+    target_b = 0.0f;
     heading_integral = 0.0f;
     heading_mode = MOTOR_HEADING_OFF;
     heading_adaptive_reset();
@@ -1437,11 +1450,17 @@ bool Motor_SpeedUpdate(uint32_t now_us, MotorSpeedSample *sample)
         }
         return publish_probe_if_pending(sample, status);
     }
+    const bool enc_inv_burst = have_prev_enc_invalid &&
+        ((uint32_t)(speed.encoder.invalid_1 - prev_enc_invalid_1) > 8U ||
+         (uint32_t)(speed.encoder.invalid_2 - prev_enc_invalid_2) > 8U);
+    if (status != ENCODER_SPEED_WAIT) {
+        prev_enc_invalid_1 = speed.encoder.invalid_1;
+        prev_enc_invalid_2 = speed.encoder.invalid_2;
+        have_prev_enc_invalid = true;
+    }
     if (deadzone_probe_running()) {
         if (status == ENCODER_SPEED_INVALID_TRANSITION) {
-            if (++enc_invalid_streak >= 3U ||
-                speed.delta_1 > 8 || speed.delta_1 < -8 ||
-                speed.delta_2 > 8 || speed.delta_2 < -8) {
+            if (++enc_invalid_streak >= 3U || enc_inv_burst) {
                 deadzone_probe_finish(MOTOR_DZ_PROBE_FAILED, MOTOR_DZ_PROBE_REASON_ENCODER_FAULT);
             }
         } else if (status == ENCODER_SPEED_GAP) {
@@ -1459,9 +1478,7 @@ bool Motor_SpeedUpdate(uint32_t now_us, MotorSpeedSample *sample)
     }
     if (step_id_running()) {
         if (status == ENCODER_SPEED_INVALID_TRANSITION) {
-            if (++enc_invalid_streak >= 3U ||
-                speed.delta_1 > 8 || speed.delta_1 < -8 ||
-                speed.delta_2 > 8 || speed.delta_2 < -8) {
+            if (++enc_invalid_streak >= 3U || enc_inv_burst) {
                 step_id_finish(MOTOR_STEP_ID_FAILED, MOTOR_STEP_ID_REASON_ENCODER_FAULT);
             }
         } else if (status == ENCODER_SPEED_GAP) {
@@ -1488,19 +1505,26 @@ bool Motor_SpeedUpdate(uint32_t now_us, MotorSpeedSample *sample)
     if (speed_running) {
         float seconds = (float)speed.interval_us * 0.000001f;
         if (status == ENCODER_SPEED_INVALID_TRANSITION) {
-            if (speed.delta_1 > 8 || speed.delta_1 < -8 ||
-                speed.delta_2 > 8 || speed.delta_2 < -8 ||
-                ++enc_invalid_streak >= 3U) {
+            enc_gap_streak = 0U;
+            if (enc_inv_burst || ++enc_invalid_streak >= 3U) {
                 speed_stop_with_fault(MOTOR_SPEED_FAULT_ENCODER);
+            }
+        } else if (status == ENCODER_SPEED_GAP) {
+            enc_invalid_streak = 0U;
+            if (++enc_gap_streak >= 2U) {
+                speed_stop_with_fault(MOTOR_SPEED_FAULT_SAMPLE_GAP);
             }
         } else if (status != ENCODER_SPEED_READY) {
             enc_invalid_streak = 0U;
+            enc_gap_streak = 0U;
             speed_stop_with_fault(MOTOR_SPEED_FAULT_SAMPLE_GAP);
         } else if (feedback_timed_out(&pid_a, speed.delta_1, speed.interval_us, fabsf(pid_a.reference_rpm))) {
             enc_invalid_streak = 0U;
+            enc_gap_streak = 0U;
             speed_stop_with_fault(MOTOR_SPEED_FAULT_FEEDBACK_A);
         } else if (feedback_timed_out(&pid_b, speed.delta_2, speed.interval_us, fabsf(pid_b.reference_rpm))) {
             enc_invalid_streak = 0U;
+            enc_gap_streak = 0U;
             speed_stop_with_fault(MOTOR_SPEED_FAULT_FEEDBACK_B);
         } else if (heading_mode == MOTOR_HEADING_HOLD &&
                    (!heading_is_fresh(now_us) || heading.attitude_losses != heading_start_losses)) {
